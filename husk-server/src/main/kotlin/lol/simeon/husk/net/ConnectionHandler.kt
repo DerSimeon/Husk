@@ -298,7 +298,7 @@ class ConnectionHandler(
         }
         droppingPluginMessages = false
         pluginMessagesInFlight.incrementAndGet()
-        events.publishAsync(PluginMessageEvent(player, packet.channel, packet.data))
+        events.publishAsync(PluginMessageEvent(player, packet.channel, packet.data), droppable = true)
             .whenComplete { _, _ -> pluginMessagesInFlight.decrementAndGet() }
     }
 

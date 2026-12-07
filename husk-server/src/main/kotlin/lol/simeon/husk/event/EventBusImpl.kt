@@ -38,6 +38,7 @@ class EventBusImpl(
     private val subscriptions = CopyOnWriteArrayList<Subscription>()
     private val executors = ConcurrentHashMap<String, Executor>()
     private val pending = ConcurrentHashMap<String, AtomicInteger>()
+    private val dropping = ConcurrentHashMap.newKeySet<String>() // owners we warned about dropping for
     // Cancelled checks are removed at once, not left queued until their delay runs out.
     private val watchdog: ScheduledThreadPoolExecutor? = if (watch.hangWarningMs > 0) {
         ScheduledThreadPoolExecutor(1, ::watchdogThread).apply { removeOnCancelPolicy = true }
@@ -140,13 +141,21 @@ class EventBusImpl(
      * still run), an owner still busy after it is logged and the future fails with a
      * [TimeoutException]: the caller can't know what that owner would have decided. Without one it
      * never completes exceptionally.
+     *
+     * A [droppable] event is not queued for an owner that already has [MAX_BACKLOG] events
+     * waiting, so a stalled root can't make the server hold ever more of them in memory.
      */
-    fun <T : Event> publishAsync(event: T, timeout: Duration? = null): CompletableFuture<T> {
+    fun <T : Event> publishAsync(
+        event: T,
+        timeout: Duration? = null,
+        droppable: Boolean = false,
+    ): CompletableFuture<T> {
         val byOwner = subscriptions.filter { it.type.isInstance(event) }.groupBy { it.owner }
         val timedOut = AtomicBoolean()
         val done = byOwner.mapNotNull { (owner, subs) ->
             val started = CompletableFuture<Unit>()
-            val future = submit(owner) { started.complete(Unit); run(subs, event) } ?: return@mapNotNull null
+            val future = submit(owner, droppable) { started.complete(Unit); run(subs, event) }
+                ?: return@mapNotNull null
             if (timeout == null) return@mapNotNull future
             started.thenCompose {
                 future.completeOnTimeout(TIMED_OUT, timeout.toMillis(), TimeUnit.MILLISECONDS)
@@ -165,10 +174,14 @@ class EventBusImpl(
         }
     }
 
-    /** Runs [task] on [owner]'s executor; null if the bus is closed or [owner] was unsubscribed. */
-    private fun submit(owner: String, task: () -> Unit): CompletableFuture<Any?>? {
-        val executor = executors[owner]?.takeUnless { closed } ?: return null
+    /**
+     * Runs [task] on [owner]'s executor; null if the bus is closed, [owner] was unsubscribed, or
+     * the task is [droppable] and [owner] is [MAX_BACKLOG] behind.
+     */
+    private fun submit(owner: String, droppable: Boolean, task: () -> Unit): CompletableFuture<Any?>? {
         val queued = pending.computeIfAbsent(owner) { AtomicInteger() }
+        val executor = executors[owner]?.takeUnless { closed || droppable && tooFarBehind(owner, queued) }
+            ?: return null
         val count = queued.incrementAndGet()
         if (watch.backlogWarning > 0 && count == watch.backlogWarning + 1) {
             val limit = watch.backlogWarning
@@ -188,6 +201,16 @@ class EventBusImpl(
         }
     }
 
+    /** True if [owner] has [MAX_BACKLOG] events [queued]; warns once each time it falls that far behind. */
+    private fun tooFarBehind(owner: String, queued: AtomicInteger): Boolean {
+        if (queued.get() < MAX_BACKLOG) {
+            dropping.remove(owner)
+            return false
+        }
+        if (dropping.add(owner)) Log.warn("Root '$owner' is $MAX_BACKLOG events behind; dropping plugin messages")
+        return true
+    }
+
     override fun close() {
         closed = true
         watchdog?.shutdownNow()
@@ -199,6 +222,7 @@ class EventBusImpl(
         const val SERVER = "server"
         const val STACK_DEPTH = 12
         const val DRAIN_TIMEOUT_S = 5L
+        const val MAX_BACKLOG = 1024 // droppable events per root; plugin messages: ≤ 32 MiB
         val TIMED_OUT = Any()
 
         fun watchdogThread(task: Runnable) = Thread(task, "husk-events-watchdog").apply { isDaemon = true }

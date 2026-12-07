@@ -5,6 +5,7 @@ import lol.simeon.husk.api.event.Event
 import lol.simeon.husk.api.event.PlayerJoinEvent
 import lol.simeon.husk.api.event.PlayerLoginEvent
 import lol.simeon.husk.api.event.PlayerQuitEvent
+import lol.simeon.husk.api.event.PluginMessageEvent
 import lol.simeon.husk.api.event.subscribe
 import lol.simeon.mycelium.Version
 import net.kyori.adventure.text.Component
@@ -186,6 +187,23 @@ class EventBusImplTest {
         val result = bus.publishAsync(login(), Duration.ofMillis(100)).get(5, TimeUnit.SECONDS)
 
         assertTrue(result.isDenied)
+    }
+
+    @Test
+    fun `droppable events stop queuing for a root that is far behind, others still queue`() {
+        val parked = mutableListOf<Runnable>() // a root that never gets to run
+        val stalled = EventBusImpl { Executor { parked += it } }
+        stalled.forOwner("stalled").subscribe<Event> { }
+        val message = PluginMessageEvent(FakePlayer(), "spam:spam", ByteArray(0))
+
+        repeat(1100) { stalled.publishAsync(message, droppable = true) }
+        assertEquals(1024, parked.size)
+        stalled.publishAsync(PlayerJoinEvent(FakePlayer()))
+        assertEquals(1025, parked.size, "a join was dropped")
+
+        parked.take(2).forEach { it.run() } // the root catches up a little: messages queue again
+        stalled.publishAsync(message, droppable = true)
+        assertEquals(1026, parked.size)
     }
 
     @Test
