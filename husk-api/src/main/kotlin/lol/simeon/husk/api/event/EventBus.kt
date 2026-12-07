@@ -1,8 +1,5 @@
 package lol.simeon.husk.api.event
 
-/** Marker for anything publishable on the [EventBus]. */
-interface Event
-
 /** Minimal synchronous, typed event bus. */
 interface EventBus {
     fun <T : Event> subscribe(type: Class<T>, handler: (T) -> Unit)

@@ -3,12 +3,8 @@ package lol.simeon.husk.net
 import io.netty.buffer.Unpooled
 import lol.simeon.mycelium.ByteMessage
 import java.security.MessageDigest
-import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-
-/** The player Velocity vouches for in its modern-forwarding response. */
-class ForwardedProfile(val uuid: UUID, val username: String)
 
 /**
  * Velocity "modern" player-info forwarding: the server sends a login plugin request on
