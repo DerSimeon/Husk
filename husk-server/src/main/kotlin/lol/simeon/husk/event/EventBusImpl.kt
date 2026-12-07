@@ -72,7 +72,10 @@ class EventBusImpl(
             val done = watchHang(sub.owner, event)
             try {
                 sub.handler(event)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Errors too: TODO(), NoClassDefFoundError and AssertionError are a root's bug, not
+                // the server's. Only a VM failure (out of memory, stack overflow) goes on up.
+                if (e is VirtualMachineError) throw e
                 Log.error("Root '${sub.owner}' failed handling ${event.javaClass.simpleName}", e)
             } finally {
                 done?.invoke()
@@ -123,7 +126,8 @@ class EventBusImpl(
                 }
             }
         }
-        return CompletableFuture.allOf(*done.toTypedArray()).thenApply { event }
+        // handle, not thenApply: even if a task died (a VM error), the caller gets the event back.
+        return CompletableFuture.allOf(*done.toTypedArray()).handle { _, _ -> event }
     }
 
     /** Runs [task] on [owner]'s executor; null if the bus or that executor is shut down. */

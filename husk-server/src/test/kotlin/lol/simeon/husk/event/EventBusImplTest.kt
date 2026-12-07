@@ -58,6 +58,23 @@ class EventBusImplTest {
     }
 
     @Test
+    fun `an Error from a handler is logged like an exception and the login still completes`() {
+        val seen = mutableListOf<String>()
+        bus.forOwner("todo").subscribe<PlayerLoginEvent> {
+            seen += "todo"
+            TODO("not written yet")
+        }
+        bus.forOwner("todo").subscribe<PlayerLoginEvent> { seen += "after" }
+        bus.forOwner("gate").subscribe<PlayerLoginEvent> { it.deny(Component.text("no")) }
+
+        val result = bus.publishAsync(login()).get(5, TimeUnit.SECONDS)
+
+        assertTrue(result.isDenied)
+        assertEquals(listOf("todo", "after"), seen)
+        bus.publish(PlayerJoinEvent(FakePlayer())) // the sync path survives it too
+    }
+
+    @Test
     fun `unsubscribeAll drops only that owner's handlers`() {
         val seen = mutableListOf<String>()
         bus.forOwner("a").subscribe<PlayerJoinEvent> { seen += "a" }

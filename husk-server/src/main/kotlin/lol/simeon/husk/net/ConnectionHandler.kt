@@ -208,9 +208,9 @@ class ConnectionHandler(
         loginStep = LoginStep.VERIFYING
         val remote = remoteAddress(ctx, identity)
         val event = PlayerLoginEvent(identity.uuid, identity.username, connection.protocolVersion, remote)
-        events.publishAsync(event, LOGIN_TIMEOUT).whenComplete { result, _ ->
+        events.publishAsync(event, LOGIN_TIMEOUT).whenComplete { _, _ ->
             val loop = ctx.executor()
-            val finish = Runnable { finishLogin(ctx, identity, result) }
+            val finish = Runnable { finishLogin(ctx, identity, event) }
             if (loop.inEventLoop()) finish.run() else loop.execute(finish)
         }
     }
