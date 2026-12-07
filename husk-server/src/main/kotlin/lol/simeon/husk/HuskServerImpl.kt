@@ -21,9 +21,17 @@ class HuskServerImpl(override val version: String) : HuskServer {
 
     override fun broadcast(message: Component) = online.values.forEach { it.sendMessage(message) }
 
-    /** @return the player previously registered under the same UUID, which the caller should kick. */
-    fun register(player: Player): Player? = online.put(player.uuid, player)
+    /**
+     * Registers [player], then runs [announce] with the player it replaced (which the caller should
+     * kick). [announce] runs under the lock [unregister] takes too, so events published from it
+     * reach roots in registration order even when connections on different threads race.
+     */
+    fun register(player: Player, announce: (replaced: Player?) -> Unit = {}): Player? =
+        synchronized(lock) { online.put(player.uuid, player).also(announce) }
 
-    /** Removes [player] only if it is still the one registered under its UUID. */
-    fun unregister(player: Player): Boolean = online.remove(player.uuid, player)
+    /** Removes [player] only if it is still the one registered under its UUID; [announce] as in [register]. */
+    fun unregister(player: Player, announce: () -> Unit = {}): Boolean =
+        synchronized(lock) { online.remove(player.uuid, player).also { announce() } }
+
+    private val lock = Any()
 }

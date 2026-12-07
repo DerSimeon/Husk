@@ -306,12 +306,11 @@ class ConnectionHandler(
         player = joined
         // A newer login with the same UUID replaces the old player: roots get its quit before this
         // join (per-root event order follows publish order), and its own close won't repeat it.
-        val replaced = server.register(joined) as? PlayerImpl
-        if (replaced != null) {
-            if (replaced.markQuit()) events.publishAsync(PlayerQuitEvent(replaced))
-            replaced.disconnect(Component.text("You logged in from another location"))
+        val replaced = server.register(joined) { replaced ->
+            if ((replaced as? PlayerImpl)?.markQuit() == true) events.publishAsync(PlayerQuitEvent(replaced))
+            events.publishAsync(PlayerJoinEvent(joined))
         }
-        events.publishAsync(PlayerJoinEvent(joined))
+        replaced?.disconnect(Component.text("You logged in from another location"))
     }
 
     private fun startKeepAlive(ctx: ChannelHandlerContext) {
@@ -327,8 +326,7 @@ class ConnectionHandler(
         keepAlive = null
         val quit = player ?: return
         player = null
-        server.unregister(quit)
-        if (quit.markQuit()) events.publishAsync(PlayerQuitEvent(quit))
+        server.unregister(quit) { if (quit.markQuit()) events.publishAsync(PlayerQuitEvent(quit)) }
     }
 
     /**
