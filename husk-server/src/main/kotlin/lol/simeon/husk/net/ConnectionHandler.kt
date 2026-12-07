@@ -202,23 +202,27 @@ class ConnectionHandler(
         }
     }
 
-    /** Lets roots veto the login (on their event threads), then answers on the channel's loop. */
+    /**
+     * Lets roots veto the login (on their event threads), then answers on the channel's loop. A
+     * root that doesn't answer in [LOGIN_TIMEOUT] fails the login closed: it might have denied it.
+     */
     private fun completeLogin(ctx: ChannelHandlerContext, identity: Identity) {
         loginStep = LoginStep.VERIFYING
         val remote = remoteAddress(ctx, identity)
         val event = PlayerLoginEvent(identity.uuid, identity.username, connection.protocolVersion, remote)
-        events.publishAsync(event, LOGIN_TIMEOUT).whenComplete { _, _ ->
+        events.publishAsync(event, LOGIN_TIMEOUT).whenComplete { _, error ->
+            // Read the verdict now: the late root may still change the event.
+            val denied = if (error != null) BUSY else event.denyReason
             val loop = ctx.executor()
-            val finish = Runnable { finishLogin(ctx, identity, event) }
+            val finish = Runnable { finishLogin(ctx, identity, denied) }
             if (loop.inEventLoop()) finish.run() else loop.execute(finish)
         }
     }
 
-    private fun finishLogin(ctx: ChannelHandlerContext, identity: Identity, event: PlayerLoginEvent) {
+    private fun finishLogin(ctx: ChannelHandlerContext, identity: Identity, denied: Component?) {
         if (!ctx.channel().isActive) return
-        val denied = event.denyReason
         if (denied != null) {
-            Log.info("Login denied by a root: ${identity.username} (${identity.uuid})")
+            Log.info("Login denied: ${identity.username} (${identity.uuid})")
             loginStep = LoginStep.DONE
             ctx.disconnectLogin(denied)
             return
@@ -392,5 +396,6 @@ class ConnectionHandler(
         const val SPAWN_Y = 64.0
         const val MAX_PLUGIN_MESSAGES_IN_FLIGHT = 64 // per connection; ≤ 2 MiB of payloads
         val LOGIN_TIMEOUT: Duration = Duration.ofSeconds(5) // per root; well under the client's 30 s login timeout
+        val BUSY: Component = Component.text("The server is busy. Try again in a moment.")
     }
 }

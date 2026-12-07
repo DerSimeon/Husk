@@ -9,8 +9,9 @@ package lol.simeon.husk.api.event
  *
  * Server events (login, join, quit, plugin message) run on the subscribing root's own event
  * thread, never on a network thread, and in publish order for that root. A root that blocks only
- * delays its own events. Login waits for every root's handlers, but at most 5 seconds per root;
- * a root still busy after that is logged and skipped, so keep login handlers quick.
+ * delays its own events. Login waits for every root's handlers, but at most 5 seconds per root
+ * once they start; a root still busy after that is logged and the login is refused ("server
+ * busy"), so keep login handlers quick.
  * [publish] itself runs handlers on the caller's thread.
  */
 interface EventBus {

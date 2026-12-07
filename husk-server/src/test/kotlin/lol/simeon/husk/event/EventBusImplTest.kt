@@ -13,12 +13,16 @@ import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -161,15 +165,27 @@ class EventBusImplTest {
     }
 
     @Test
-    fun `with a timeout, a stuck root is skipped and the others' verdict stands`() {
+    fun `with a timeout, a stuck root fails the publish instead of being skipped`() {
         val release = CountDownLatch(1)
         bus.forOwner("stuck").subscribe<PlayerLoginEvent> { release.await() }
-        bus.forOwner("gate").subscribe<PlayerLoginEvent> { it.deny(Component.text("closed")) }
+        bus.forOwner("fine").subscribe<PlayerLoginEvent> { }
 
+        val result = bus.publishAsync(login(), Duration.ofMillis(100))
+
+        val error = assertFailsWith<ExecutionException> { result.get(5, TimeUnit.SECONDS) }
+        assertIs<TimeoutException>(error.cause)
+        release.countDown()
+    }
+
+    @Test
+    fun `the timeout starts when the root's handler does, not while its earlier events run`() {
+        bus.forOwner("slow").subscribe<PlayerJoinEvent> { Thread.sleep(300) }
+        bus.forOwner("slow").subscribe<PlayerLoginEvent> { it.deny(Component.text("closed")) }
+
+        bus.publishAsync(PlayerJoinEvent(FakePlayer()))
         val result = bus.publishAsync(login(), Duration.ofMillis(100)).get(5, TimeUnit.SECONDS)
 
         assertTrue(result.isDenied)
-        release.countDown()
     }
 
     @Test

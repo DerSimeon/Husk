@@ -14,6 +14,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -133,24 +134,35 @@ class EventBusImpl(
 
     /**
      * Publishes on each listening owner's thread; the future completes with [event] once every
-     * owner's handlers ran. With a [timeout], an owner still busy after it is logged and no longer
-     * waited for (its handlers keep running, but their later changes to [event] may be missed).
-     * Completes at once when nobody listens or the bus is closed. Never completes exceptionally.
+     * owner's handlers ran. Completes at once when nobody listens or the bus is closed.
+     *
+     * With a [timeout], counted from when an owner's handlers start (not while its earlier events
+     * still run), an owner still busy after it is logged and the future fails with a
+     * [TimeoutException]: the caller can't know what that owner would have decided. Without one it
+     * never completes exceptionally.
      */
     fun <T : Event> publishAsync(event: T, timeout: Duration? = null): CompletableFuture<T> {
         val byOwner = subscriptions.filter { it.type.isInstance(event) }.groupBy { it.owner }
+        val timedOut = AtomicBoolean()
         val done = byOwner.mapNotNull { (owner, subs) ->
-            val future = submit(owner) { run(subs, event) } ?: return@mapNotNull null
+            val started = CompletableFuture<Unit>()
+            val future = submit(owner) { started.complete(Unit); run(subs, event) } ?: return@mapNotNull null
             if (timeout == null) return@mapNotNull future
-            future.completeOnTimeout(TIMED_OUT, timeout.toMillis(), TimeUnit.MILLISECONDS).thenAccept {
+            started.thenCompose {
+                future.completeOnTimeout(TIMED_OUT, timeout.toMillis(), TimeUnit.MILLISECONDS)
+            }.thenAccept {
                 if (it === TIMED_OUT) {
+                    timedOut.set(true)
                     val name = event.javaClass.simpleName
                     Log.warn("Root '$owner' took over ${timeout.toMillis()} ms on $name; not waiting for it")
                 }
             }
         }
         // handle, not thenApply: even if a task died (a VM error), the caller gets the event back.
-        return CompletableFuture.allOf(*done.toTypedArray()).handle { _, _ -> event }
+        return CompletableFuture.allOf(*done.toTypedArray()).handle { _, _ ->
+            if (timedOut.get()) throw TimeoutException("a root took over ${timeout?.toMillis()} ms")
+            event
+        }
     }
 
     /** Runs [task] on [owner]'s executor; null if the bus is closed or [owner] was unsubscribed. */
