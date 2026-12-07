@@ -36,8 +36,11 @@ import net.kyori.adventure.key.Key
 import net.kyori.adventure.sound.Sound
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.title.Title
+import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -248,10 +251,43 @@ class JoinFlowTest {
         assertTrue(joined.isEmpty())
     }
 
-    private fun pipeline(connection: Connection, bus: EventBusImpl = events) = EmbeddedChannel(
+    @Test
+    fun `a root that misses the login timeout gets the player kicked as server busy`() {
+        val release = CountDownLatch(1)
+        val threaded = EventBusImpl() // a real thread per root, so the stuck handler really starts
+        threaded.forOwner("stuck").subscribe<PlayerLoginEvent> { release.await() }
+        val joined = mutableListOf<Player>()
+        threaded.subscribe<PlayerJoinEvent> { joined += it.player }
+        try {
+            val connection = Connection()
+            val channel = pipeline(connection, threaded, loginTimeout = Duration.ofMillis(100))
+            connection.protocol = 772
+            channel.handshake(772)
+            channel.send(0x00) { writeString("Tester"); writeUUID(UUID(1, 2)) }
+
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (channel.isActive && System.nanoTime() < deadline) Thread.sleep(10)
+            assertFalse(channel.isActive, "not kicked")
+            val frames = drainFrames(channel)
+            assertEquals(0x00, frames.single().first, "expected only Login Disconnect")
+            assertTrue("busy" in frames.single().second.readString())
+            assertNull(server.player("Tester"))
+            assertTrue(joined.isEmpty())
+            channel.finishAndReleaseAll()
+        } finally {
+            release.countDown()
+            threaded.close()
+        }
+    }
+
+    private fun pipeline(
+        connection: Connection,
+        bus: EventBusImpl = events,
+        loginTimeout: Duration = Duration.ofSeconds(5),
+    ) = EmbeddedChannel(
         VarIntFrameDecoder(), VarIntFrameEncoder(),
         PacketDecoder(connection), PacketEncoder(connection),
-        ConnectionHandler(connection, config, registries, server, bus),
+        ConnectionHandler(connection, config, registries, server, bus, loginTimeout),
     )
 
     private fun EmbeddedChannel.send(id: Int, body: ByteMessage.() -> Unit) {

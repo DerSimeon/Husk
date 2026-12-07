@@ -68,6 +68,7 @@ class ConnectionHandler(
     private val registries: RegistryStore,
     private val server: HuskServerImpl,
     private val events: EventBusImpl,
+    private val loginTimeout: Duration = LOGIN_TIMEOUT, // tests shorten it
 ) : SimpleChannelInboundHandler<ServerboundPacket>() {
 
     override fun channelRead0(ctx: ChannelHandlerContext, packet: ServerboundPacket) {
@@ -208,13 +209,13 @@ class ConnectionHandler(
 
     /**
      * Lets roots veto the login (on their event threads), then answers on the channel's loop. A
-     * root that doesn't answer in [LOGIN_TIMEOUT] fails the login closed: it might have denied it.
+     * root that doesn't answer in [loginTimeout] fails the login closed: it might have denied it.
      */
     private fun completeLogin(ctx: ChannelHandlerContext, identity: Identity) {
         loginStep = LoginStep.VERIFYING
         val remote = remoteAddress(ctx, identity)
         val event = PlayerLoginEvent(identity.uuid, identity.username, connection.protocolVersion, remote)
-        events.publishAsync(event, LOGIN_TIMEOUT).whenComplete { _, error ->
+        events.publishAsync(event, loginTimeout).whenComplete { _, error ->
             // Read the verdict now: the late root may still change the event.
             val denied = if (error != null) BUSY else event.denyReason
             val loop = ctx.executor()
