@@ -12,6 +12,9 @@ import java.util.UUID
 internal fun offlineUuid(name: String): UUID =
     UUID.nameUUIDFromBytes("OfflinePlayer:$name".toByteArray(Charsets.UTF_8))
 
+/** Escapes [s] for use inside a JSON string literal. */
+internal fun escape(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
+
 /** The forwarded client IP when Velocity vouched for one, else the socket peer. */
 internal fun remoteAddress(ctx: ChannelHandlerContext, identity: Identity): InetSocketAddress {
     val socket = ctx.channel().remoteAddress() as? InetSocketAddress

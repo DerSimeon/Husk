@@ -155,6 +155,23 @@ class JoinFlowTest {
     }
 
     @Test
+    fun `a plugin message flood is capped while roots are behind`() {
+        val parked = mutableListOf<Runnable>() // a root that never gets to run
+        val stalled = EventBusImpl { Executor { parked += it } }
+        stalled.subscribe<PluginMessageEvent> { }
+        val channel = join(772, stalled)
+
+        repeat(500) { channel.send(0x15) { writeString("spam:spam"); buf.writeBytes(ByteArray(1024)) } }
+
+        assertEquals(64, parked.size, "events queued for the stalled root")
+        parked.removeAt(0).run() // root catches up by one: one more is accepted
+        channel.send(0x15) { writeString("spam:spam") }
+        assertEquals(64, parked.size)
+        assertTrue(channel.isActive)
+        channel.finishAndReleaseAll()
+    }
+
+    @Test
     fun `a denied login is kicked with the reason before Login Success and never joins`() {
         val joined = mutableListOf<Player>()
         events.subscribe<PlayerLoginEvent> { it.deny(Component.text("Server is closed")) }
@@ -178,10 +195,10 @@ class JoinFlowTest {
         assertTrue(joined.isEmpty())
     }
 
-    private fun pipeline(connection: Connection) = EmbeddedChannel(
+    private fun pipeline(connection: Connection, bus: EventBusImpl = events) = EmbeddedChannel(
         VarIntFrameDecoder(), VarIntFrameEncoder(),
         PacketDecoder(connection), PacketEncoder(connection),
-        ConnectionHandler(connection, config, registries, server, events),
+        ConnectionHandler(connection, config, registries, server, bus),
     )
 
     private fun EmbeddedChannel.send(id: Int, body: ByteMessage.() -> Unit) {
@@ -213,9 +230,9 @@ class JoinFlowTest {
     }
 
     /** Logs "Tester" in on [protocol] and returns the channel in PLAY. */
-    private fun join(protocol: Int): EmbeddedChannel {
+    private fun join(protocol: Int, bus: EventBusImpl = events): EmbeddedChannel {
         val connection = Connection()
-        val channel = pipeline(connection)
+        val channel = pipeline(connection, bus)
         val version = connection.also { it.protocol = protocol }.protocolVersion
         val out = mutableListOf<Int>() // outbound packet ids, in order
 

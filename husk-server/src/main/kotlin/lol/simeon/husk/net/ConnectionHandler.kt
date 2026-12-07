@@ -53,6 +53,7 @@ import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Terminal inbound handler: reacts to decoded packets and drives the connection state machine.
@@ -126,9 +127,7 @@ class ConnectionHandler(
 
             is ServerKeepAlivePacket -> Unit // client alive; nothing to do
 
-            is ServerboundPluginMessagePacket -> player?.let {
-                events.publishAsync(PluginMessageEvent(it, packet.channel, packet.data))
-            }
+            is ServerboundPluginMessagePacket -> player?.let { onPluginMessage(it, packet) }
 
             else -> Log.info("Received ${packet.javaClass.simpleName} in ${connection.state}")
         }
@@ -282,6 +281,23 @@ class ConnectionHandler(
         join(ctx, spawnY)
     }
 
+    /**
+     * Hands a plugin message to the roots, unless [MAX_PLUGIN_MESSAGES_IN_FLIGHT] from this
+     * connection are still waiting for a slow root: then it is dropped, so a client flooding
+     * custom payloads can't pile them up in memory (each is up to 32 KiB).
+     */
+    private fun onPluginMessage(player: PlayerImpl, packet: ServerboundPluginMessagePacket) {
+        if (pluginMessagesInFlight.get() >= MAX_PLUGIN_MESSAGES_IN_FLIGHT) {
+            if (!droppingPluginMessages) Log.warn("Dropping plugin messages from ${player.username}: roots are behind")
+            droppingPluginMessages = true
+            return
+        }
+        droppingPluginMessages = false
+        pluginMessagesInFlight.incrementAndGet()
+        events.publishAsync(PluginMessageEvent(player, packet.channel, packet.data))
+            .whenComplete { _, _ -> pluginMessagesInFlight.decrementAndGet() }
+    }
+
     /** The client is spawned: register its [Player] and tell the roots. */
     private fun join(ctx: ChannelHandlerContext, spawnY: Double) {
         val joined = PlayerImpl(
@@ -323,8 +339,6 @@ class ConnectionHandler(
             """"description":$description}"""
     }
 
-    private fun escape(s: String): String =
-        s.replace("\\", "\\\\").replace("\"", "\\\"")
 
     override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
         Log.error("Connection error from ${ctx.channel().remoteAddress()}: ${cause.message}")
@@ -337,6 +351,8 @@ class ConnectionHandler(
     private var player: PlayerImpl? = null
     private var pendingLoginName: String? = null
     private var loginStep = LoginStep.START
+    private val pluginMessagesInFlight = AtomicInteger() // decremented on event threads
+    private var droppingPluginMessages = false
 
     private companion object {
         /**
@@ -371,6 +387,7 @@ class ConnectionHandler(
         const val DEFAULT_SECTIONS = 16 // fallback dimension height (256) / 16
         const val ABOVE_BUILD_LIMIT = 1024.0 // above every vanilla dimension's max build height
         const val SPAWN_Y = 64.0
+        const val MAX_PLUGIN_MESSAGES_IN_FLIGHT = 64 // per connection; ≤ 2 MiB of payloads
         val LOGIN_TIMEOUT: Duration = Duration.ofSeconds(5) // per root; well under the client's 30 s login timeout
     }
 }
