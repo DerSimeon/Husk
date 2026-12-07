@@ -12,7 +12,7 @@ subprojects {
     apply(plugin = "dev.detekt")
 
     group = "lol.simeon"
-    version = "1.0-SNAPSHOT"
+    version = "1.0.0" // keep in step with husk-server Main.kt
 
     repositories {
         mavenCentral()
