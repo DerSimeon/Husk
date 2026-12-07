@@ -80,7 +80,7 @@ Events (`context.events.subscribe<T> { ... }`):
 - `PlayerQuitEvent` fires after the connection closed. The player is no longer listed.
 - `PluginMessageEvent` fires for every plugin message the client (or the proxy in front of it) sends in play.
 
-Handlers run on one shared event thread, never on a network thread. If a handler throws, the error is logged with the root's name and the other handlers still run. Logins wait for their handlers, so keep login handlers quick. A root's handlers are removed when it is disabled.
+Each root's handlers run on that root's own event thread, never on a network thread, and see events in order. A root that blocks only holds up its own events. If a handler throws, the error is logged with the root's name and the other handlers still run. Logins wait for every root's handlers, up to 5 seconds per root; a root that takes longer is logged and the login goes ahead without it. A root's handlers are removed when it is disabled.
 
 Players (`context.server.players()`, `player(uuid)`, `player(name)`):
 

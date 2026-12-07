@@ -37,6 +37,7 @@ import net.kyori.adventure.sound.Sound
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.title.Title
 import java.util.UUID
+import java.util.concurrent.Executor
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -60,7 +61,7 @@ class JoinFlowTest {
     private val server = HuskServerImpl("test")
 
     // Runs handlers inline, so events have fired by the time a packet has been handled.
-    private val events = EventBusImpl { it.run() }
+    private val events = EventBusImpl { Executor(Runnable::run) }
 
     // Every Version plus in-between protocols the enum can't express (1.9.1, 1.12.1, 1.16.1,
     // 1.16.4, 1.17.1, 1.20.1, 1.20.4).

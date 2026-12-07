@@ -9,7 +9,10 @@ import lol.simeon.husk.api.event.subscribe
 import lol.simeon.mycelium.Version
 import net.kyori.adventure.text.Component
 import java.net.InetSocketAddress
+import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -80,7 +83,46 @@ class EventBusImplTest {
         assertSame(event, result)
         assertTrue(result.isDenied)
         assertEquals(Component.text("full"), result.denyReason)
-        assertEquals("husk-events", thread)
+        assertEquals("husk-events-server", thread)
+    }
+
+    @Test
+    fun `a blocked root does not delay another root's events`() {
+        val release = CountDownLatch(1)
+        val fastRan = CountDownLatch(1)
+        bus.forOwner("slow").subscribe<PlayerJoinEvent> { release.await() }
+        bus.forOwner("fast").subscribe<PlayerJoinEvent> { fastRan.countDown() }
+
+        val all = bus.publishAsync(PlayerJoinEvent(FakePlayer()))
+
+        assertTrue(fastRan.await(5, TimeUnit.SECONDS), "fast root waited for the slow one")
+        assertFalse(all.isDone)
+        release.countDown()
+        all.get(5, TimeUnit.SECONDS)
+    }
+
+    @Test
+    fun `each root sees its events in publish order`() {
+        val seen = CopyOnWriteArrayList<String>()
+        bus.forOwner("a").subscribe<Event> { Thread.sleep(5); seen += it.javaClass.simpleName }
+        val player = FakePlayer()
+
+        bus.publishAsync(PlayerJoinEvent(player))
+        bus.publishAsync(PlayerQuitEvent(player)).get(5, TimeUnit.SECONDS)
+
+        assertEquals(listOf("PlayerJoinEvent", "PlayerQuitEvent"), seen)
+    }
+
+    @Test
+    fun `with a timeout, a stuck root is skipped and the others' verdict stands`() {
+        val release = CountDownLatch(1)
+        bus.forOwner("stuck").subscribe<PlayerLoginEvent> { release.await() }
+        bus.forOwner("gate").subscribe<PlayerLoginEvent> { it.deny(Component.text("closed")) }
+
+        val result = bus.publishAsync(login(), Duration.ofMillis(100)).get(5, TimeUnit.SECONDS)
+
+        assertTrue(result.isDenied)
+        release.countDown()
     }
 
     @Test

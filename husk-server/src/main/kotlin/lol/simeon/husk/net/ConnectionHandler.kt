@@ -49,6 +49,7 @@ import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.minimessage.MiniMessage
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
 import java.net.InetSocketAddress
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -184,11 +185,11 @@ class ConnectionHandler(
         }
     }
 
-    /** Lets roots veto the login (on the event thread), then answers on the channel's loop. */
+    /** Lets roots veto the login (on their event threads), then answers on the channel's loop. */
     private fun completeLogin(ctx: ChannelHandlerContext, identity: Identity) {
         val remote = remoteAddress(ctx, identity)
         val event = PlayerLoginEvent(identity.uuid, identity.username, connection.protocolVersion, remote)
-        events.publishAsync(event).whenComplete { result, _ ->
+        events.publishAsync(event, LOGIN_TIMEOUT).whenComplete { result, _ ->
             val loop = ctx.executor()
             val finish = Runnable { finishLogin(ctx, identity, result) }
             if (loop.inEventLoop()) finish.run() else loop.execute(finish)
@@ -357,5 +358,6 @@ class ConnectionHandler(
         const val DEFAULT_SECTIONS = 16 // fallback dimension height (256) / 16
         const val ABOVE_BUILD_LIMIT = 1024.0 // above every vanilla dimension's max build height
         const val SPAWN_Y = 64.0
+        val LOGIN_TIMEOUT: Duration = Duration.ofSeconds(5) // per root; well under the client's 30 s login timeout
     }
 }

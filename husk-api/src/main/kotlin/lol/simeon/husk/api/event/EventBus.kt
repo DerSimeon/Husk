@@ -7,9 +7,11 @@ package lol.simeon.husk.api.event
  * see all). Handlers run in subscription order. A handler that throws is logged and skipped; the
  * other handlers and the player's connection are unaffected.
  *
- * Server events (login, join, quit, plugin message) are published on one dedicated event thread,
- * never on a network thread, so a handler may block briefly. Login waits for its handlers before
- * answering the client, so keep those quick. [publish] itself runs handlers on the caller's thread.
+ * Server events (login, join, quit, plugin message) run on the subscribing root's own event
+ * thread, never on a network thread, and in publish order for that root. A root that blocks only
+ * delays its own events. Login waits for every root's handlers, but at most 5 seconds per root;
+ * a root still busy after that is logged and skipped, so keep login handlers quick.
+ * [publish] itself runs handlers on the caller's thread.
  */
 interface EventBus {
     fun <T : Event> subscribe(type: Class<T>, handler: (T) -> Unit)

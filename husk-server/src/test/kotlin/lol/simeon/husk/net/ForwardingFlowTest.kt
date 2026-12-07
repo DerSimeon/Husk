@@ -14,6 +14,7 @@ import lol.simeon.husk.protocol.RegistryStore
 import lol.simeon.husk.session.Connection
 import lol.simeon.mycelium.ByteMessage
 import java.util.UUID
+import java.util.concurrent.Executor
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.test.Test
@@ -30,7 +31,7 @@ class ForwardingFlowTest {
         ping = PingConfig(versionName = "Husk", protocol = -1, description = "test"),
         forwarding = ForwardingConfig(velocityModern = true, secret = secret),
     )
-    private val events = EventBusImpl { it.run() }
+    private val events = EventBusImpl { Executor(Runnable::run) }
 
     private fun channel(): EmbeddedChannel {
         val connection = Connection()
