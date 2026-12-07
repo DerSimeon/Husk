@@ -193,15 +193,19 @@ class EventBusImplTest {
     }
 
     @Test
-    fun `the timeout starts when the root's handler does, not while its earlier events run`() {
-        bus.forOwner("slow").subscribe<PlayerJoinEvent> { Thread.sleep(300) }
-        bus.forOwner("slow").subscribe<PlayerLoginEvent> { it.deny(Component.text("closed")) }
+    fun `a root stuck on an earlier event times the login out too`() {
+        val release = CountDownLatch(1)
+        bus.forOwner("stuck").subscribe<PlayerJoinEvent> { release.await() }
+        bus.forOwner("stuck").subscribe<PlayerLoginEvent> { }
 
         bus.publishAsync(PlayerJoinEvent(FakePlayer()))
-        val result = bus.publishAsync(login(), Duration.ofMillis(100)).get(5, TimeUnit.SECONDS)
+        val result = bus.publishAsync(login(), Duration.ofMillis(100))
 
-        assertTrue(result.isDenied)
+        val error = assertFailsWith<ExecutionException> { result.get(5, TimeUnit.SECONDS) }
+        assertIs<TimeoutException>(error.cause)
+        release.countDown()
     }
+
 
     @Test
     fun `droppable events stop queuing for a root that is far behind, others still queue`() {

@@ -147,10 +147,10 @@ class EventBusImpl(
      * Publishes on each listening owner's thread; the future completes with [event] once every
      * owner's handlers ran. Completes at once when nobody listens or the bus is closed.
      *
-     * With a [timeout], counted from when an owner's handlers start (not while its earlier events
-     * still run), an owner still busy after it is logged and the future fails with a
-     * [TimeoutException]: the caller can't know what that owner would have decided. Without one it
-     * never completes exceptionally.
+     * With a [timeout], counted from now (time spent on the owner's earlier events counts too, so
+     * a stuck owner can't hold the caller forever), an owner not done by then is logged and the
+     * future fails with a [TimeoutException]: the caller can't know what that owner would have
+     * decided. Without one it never completes exceptionally.
      *
      * A [droppable] event is not queued for an owner that already has [MAX_BACKLOG] events
      * waiting, so a stalled root can't make the server hold ever more of them in memory.
@@ -163,17 +163,13 @@ class EventBusImpl(
         val byOwner = subscriptions.filter { it.type.isInstance(event) }.groupBy { it.owner }
         val timedOut = AtomicBoolean()
         val done = byOwner.mapNotNull { (owner, subs) ->
-            val started = CompletableFuture<Unit>()
-            val future = submit(owner, droppable) { started.complete(Unit); run(subs, event) }
-                ?: return@mapNotNull null
+            val future = submit(owner, droppable) { run(subs, event) } ?: return@mapNotNull null
             if (timeout == null) return@mapNotNull future
-            started.thenCompose {
-                future.completeOnTimeout(TIMED_OUT, timeout.toMillis(), TimeUnit.MILLISECONDS)
-            }.thenAccept {
+            future.completeOnTimeout(TIMED_OUT, timeout.toMillis(), TimeUnit.MILLISECONDS).thenAccept {
                 if (it === TIMED_OUT) {
                     timedOut.set(true)
                     val name = event.javaClass.simpleName
-                    Log.warn("Root '$owner' took over ${timeout.toMillis()} ms on $name; not waiting for it")
+                    Log.warn("Root '$owner' not done with $name after ${timeout.toMillis()} ms; refusing it")
                 }
             }
         }
@@ -190,9 +186,13 @@ class EventBusImpl(
      */
     private fun submit(owner: String, droppable: Boolean, task: () -> Unit): CompletableFuture<Any?>? {
         val queued = pending.computeIfAbsent(owner) { AtomicInteger() }
-        val executor = executors[owner]?.takeUnless { closed || droppable && tooFarBehind(owner, queued) }
-            ?: return null
+        // Take the slot first: a check-then-increment would let concurrent publishers overshoot.
         val count = queued.incrementAndGet()
+        val executor = executors[owner]?.takeUnless { closed || droppable && tooFarBehind(owner, count) }
+        if (executor == null) {
+            queued.decrementAndGet()
+            return null
+        }
         if (watch.backlogWarning > 0 && count == watch.backlogWarning + 1) {
             val limit = watch.backlogWarning
             Log.warn("Root '$owner' has over $limit events waiting; it handles them slower than they arrive")
@@ -211,9 +211,9 @@ class EventBusImpl(
         }
     }
 
-    /** True if [owner] has [MAX_BACKLOG] events [queued]; warns once each time it falls that far behind. */
-    private fun tooFarBehind(owner: String, queued: AtomicInteger): Boolean {
-        if (queued.get() < MAX_BACKLOG) {
+    /** True if [count] (this event included) is over [MAX_BACKLOG]; warns once each time [owner] gets there. */
+    private fun tooFarBehind(owner: String, count: Int): Boolean {
+        if (count <= MAX_BACKLOG) {
             dropping.remove(owner)
             return false
         }
@@ -221,7 +221,8 @@ class EventBusImpl(
         return true
     }
 
-    override fun close() {
+    // Under the subscribe lock, so a subscribe racing with close can't add an executor after the clear.
+    override fun close() = synchronized(retired) {
         closed = true
         watchdog?.shutdownNow()
         executors.values.forEach { (it as? ExecutorService)?.shutdown() }
