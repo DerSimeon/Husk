@@ -3,19 +3,46 @@ package lol.simeon.husk.net
 import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.embedded.EmbeddedChannel
+import lol.simeon.husk.HuskServerImpl
+import lol.simeon.husk.api.event.PlayerJoinEvent
+import lol.simeon.husk.api.event.PlayerLoginEvent
+import lol.simeon.husk.api.event.PlayerQuitEvent
+import lol.simeon.husk.api.event.PluginMessageEvent
+import lol.simeon.husk.api.event.subscribe
+import lol.simeon.husk.api.player.Player
+import lol.simeon.husk.api.proxy.BungeeCord
 import lol.simeon.husk.config.HuskConfig
 import lol.simeon.husk.config.PingConfig
+import lol.simeon.husk.event.EventBusImpl
+import lol.simeon.husk.protocol.ClientboundPacket
 import lol.simeon.husk.protocol.PacketRegistry
 import lol.simeon.husk.protocol.RegistryStore
+import lol.simeon.husk.protocol.packet.BossBarPacket
 import lol.simeon.husk.protocol.packet.JoinGamePacket
+import lol.simeon.husk.protocol.packet.LegacyChatPacket
+import lol.simeon.husk.protocol.packet.LegacyTitlePacket
 import lol.simeon.husk.protocol.packet.PlayerPositionPacket
+import lol.simeon.husk.protocol.packet.PluginMessagePacket
+import lol.simeon.husk.protocol.packet.SetTitleTextPacket
+import lol.simeon.husk.protocol.packet.SoundPacket
+import lol.simeon.husk.protocol.packet.SystemChatPacket
+import lol.simeon.husk.protocol.packet.TransferPacket
 import lol.simeon.husk.session.Connection
 import lol.simeon.husk.session.ConnectionState
 import lol.simeon.mycelium.ByteMessage
 import lol.simeon.mycelium.Version
+import net.kyori.adventure.bossbar.BossBar
+import net.kyori.adventure.key.Key
+import net.kyori.adventure.sound.Sound
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.title.Title
 import java.util.UUID
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -30,6 +57,10 @@ class JoinFlowTest {
         ping = PingConfig(versionName = "Husk", protocol = -1, description = "test"),
     )
     private val registries = RegistryStore()
+    private val server = HuskServerImpl("test")
+
+    // Runs handlers inline, so events have fired by the time a packet has been handled.
+    private val events = EventBusImpl { it.run() }
 
     // Every Version plus in-between protocols the enum can't express (1.9.1, 1.12.1, 1.16.1,
     // 1.16.4, 1.17.1, 1.20.1, 1.20.4).
@@ -38,35 +69,161 @@ class JoinFlowTest {
 
     @Test
     fun `every protocol reaches PLAY with join game and spawn position`() {
-        for (protocol in protocols) join(protocol)
+        for (protocol in protocols) join(protocol).finishAndReleaseAll()
     }
 
-    private fun join(protocol: Int) {
+    @Test
+    fun `every protocol registers a player that roots can reach, and unregisters it on close`() {
+        val joined = mutableListOf<Player>()
+        val quit = mutableListOf<Player>()
+        events.subscribe<PlayerJoinEvent> { joined += it.player }
+        events.subscribe<PlayerQuitEvent> { quit += it.player }
+
+        for (protocol in protocols) {
+            joined.clear()
+            quit.clear()
+            val channel = join(protocol)
+            val player = assertNotNull(server.player("Tester"), "protocol $protocol")
+            assertEquals(listOf(player), joined, "protocol $protocol")
+            assertEquals("localhost", player.virtualHost.hostString)
+            assertTrue(player.isOnline)
+
+            exerciseAudience(protocol, player, channel)
+
+            channel.close()
+            assertNull(server.player("Tester"), "protocol $protocol: still registered after close")
+            assertEquals(listOf(player), quit, "protocol $protocol")
+            assertFalse(player.isOnline)
+            channel.finishAndReleaseAll()
+        }
+    }
+
+    /** Every Audience feature sends its packet for this version, and the channel survives it. */
+    private fun exerciseAudience(protocol: Int, player: Player, channel: EmbeddedChannel) {
+        val version = player.protocolVersion
+        player.sendMessage(Component.text("hello"))
+        player.sendActionBar(Component.text("bar"))
+        player.showTitle(Title.title(Component.text("t"), Component.text("s")))
+        player.playSound(Sound.sound(Key.key("block.note_block.pling"), Sound.Source.MASTER, 1f, 1f))
+        player.sendPluginMessage(BungeeCord.channel(player), byteArrayOf(1))
+        player.showBossBar(BossBar.bossBar(Component.text("boss"), 1f, BossBar.Color.RED, BossBar.Overlay.PROGRESS))
+        val transferred = player.transfer("prod.example.net", 25565)
+        assertEquals(version.isAtLeast(Version.MINECRAFT_1_20_5), transferred, "protocol $protocol transfer")
+        channel.runPendingTasks()
+
+        val sent = drain(channel)
+        val modernChat = version.isAtLeast(Version.MINECRAFT_1_19)
+        val modernTitle = version.isAtLeast(Version.MINECRAFT_1_17)
+        val expected = buildList<ClientboundPacket> {
+            add(if (modernChat) SystemChatPacket(Component.empty(), false) else LegacyChatPacket(Component.empty(), 1))
+            add(
+                if (modernTitle) {
+                    SetTitleTextPacket(Component.empty())
+                } else {
+                    LegacyTitlePacket(LegacyTitlePacket.Action.TITLE)
+                },
+            )
+            add(SoundPacket(Sound.sound(Key.key("x"), Sound.Source.MASTER, 1f, 1f), 0.0, 0.0, 0.0, 0))
+            add(PluginMessagePacket("", ByteArray(0)))
+            if (version.isAtLeast(Version.MINECRAFT_1_9)) add(BossBarPacket(UUID(0, 0), BossBarPacket.Remove))
+            if (transferred) add(TransferPacket("", 0))
+        }
+        val play = PacketRegistry[ConnectionState.PLAY]
+        for (packet in expected) {
+            val id = play.idOf(packet, protocol)
+            val name = packet.javaClass.simpleName
+            assertTrue(id in sent, "protocol $protocol ($version): no $name (0x%02x) in $sent".format(id))
+        }
+        assertTrue(channel.isActive, "protocol $protocol: channel closed by an API call")
+    }
+
+    @Test
+    fun `serverbound plugin messages reach roots`() {
+        val received = mutableListOf<PluginMessageEvent>()
+        events.subscribe<PluginMessageEvent> { received += it }
+        for ((protocol, id) in listOf(47 to 0x17, 772 to 0x15)) {
+            received.clear()
+            val channel = join(protocol)
+            channel.send(id) { writeString("BungeeCord"); buf.writeBytes(byteArrayOf(9, 9)) }
+            val event = received.single()
+            assertEquals("BungeeCord", event.channel)
+            assertContentEquals(byteArrayOf(9, 9), event.data)
+            assertEquals("Tester", event.player.username)
+            channel.finishAndReleaseAll()
+        }
+    }
+
+    @Test
+    fun `a denied login is kicked with the reason before Login Success and never joins`() {
+        val joined = mutableListOf<Player>()
+        events.subscribe<PlayerLoginEvent> { it.deny(Component.text("Server is closed")) }
+        events.subscribe<PlayerJoinEvent> { joined += it.player }
+        for (protocol in listOf(47, 772)) {
+            val connection = Connection()
+            val channel = pipeline(connection)
+            connection.protocol = protocol
+            channel.handshake(protocol)
+            channel.send(0x00) {
+                writeString("Tester")
+                if (protocol == 772) writeUUID(UUID(1, 2))
+            }
+            val frames = drainFrames(channel)
+            assertEquals(0x00, frames.single().first, "protocol $protocol: expected only Login Disconnect")
+            assertTrue("Server is closed" in frames.single().second.readString())
+            assertFalse(channel.isActive)
+            assertNull(server.player("Tester"))
+            channel.finishAndReleaseAll()
+        }
+        assertTrue(joined.isEmpty())
+    }
+
+    private fun pipeline(connection: Connection) = EmbeddedChannel(
+        VarIntFrameDecoder(), VarIntFrameEncoder(),
+        PacketDecoder(connection), PacketEncoder(connection),
+        ConnectionHandler(connection, config, registries, server, events),
+    )
+
+    private fun EmbeddedChannel.send(id: Int, body: ByteMessage.() -> Unit) {
+        val payload = Unpooled.buffer().also { ByteMessage(it).apply { writeVarInt(id); body() } }
+        val frame = Unpooled.buffer()
+        ByteMessage(frame).writeVarInt(payload.readableBytes())
+        frame.writeBytes(payload)
+        writeInbound(frame)
+    }
+
+    private fun EmbeddedChannel.handshake(protocol: Int) =
+        send(0x00) { writeVarInt(protocol); writeString("localhost"); buf.writeShort(25565); writeVarInt(2) }
+
+    /** Outbound packets so far: id and the body after it. */
+    private fun drainFrames(channel: EmbeddedChannel): List<Pair<Int, ByteMessage>> {
+        val out = mutableListOf<Pair<Int, ByteMessage>>()
+        while (true) {
+            val f = channel.readOutbound<ByteBuf>() ?: break
+            val msg = ByteMessage(f)
+            msg.readVarInt() // frame length
+            out += msg.readVarInt() to msg
+        }
+        return out
+    }
+
+    private fun drain(channel: EmbeddedChannel): List<Int> = drainFrames(channel).map { (id, msg) ->
+        msg.buf.release()
+        id
+    }
+
+    /** Logs "Tester" in on [protocol] and returns the channel in PLAY. */
+    private fun join(protocol: Int): EmbeddedChannel {
         val connection = Connection()
-        val channel = EmbeddedChannel(
-            VarIntFrameDecoder(), VarIntFrameEncoder(),
-            PacketDecoder(connection), PacketEncoder(connection),
-            ConnectionHandler(connection, config, registries),
-        )
+        val channel = pipeline(connection)
         val version = connection.also { it.protocol = protocol }.protocolVersion
         val out = mutableListOf<Int>() // outbound packet ids, in order
 
         fun send(id: Int, body: ByteMessage.() -> Unit) {
-            val payload = Unpooled.buffer().also { ByteMessage(it).apply { writeVarInt(id); body() } }
-            val frame = Unpooled.buffer()
-            ByteMessage(frame).writeVarInt(payload.readableBytes())
-            frame.writeBytes(payload)
-            channel.writeInbound(frame)
-            while (true) {
-                val f = channel.readOutbound<ByteBuf>() ?: break
-                val msg = ByteMessage(f)
-                msg.readVarInt() // frame length
-                out += msg.readVarInt()
-                f.release()
-            }
+            channel.send(id, body)
+            out += drain(channel)
         }
 
-        send(0x00) { writeVarInt(protocol); writeString("localhost"); buf.writeShort(25565); writeVarInt(2) }
+        channel.handshake(protocol)
         send(0x00) {
             writeString("Tester")
             when {
@@ -92,7 +249,7 @@ class JoinFlowTest {
         assertTrue(channel.isActive, "protocol $protocol: channel closed (decode/handler error)")
         assertTrue(joinId in out, "protocol $protocol ($version): no Join Game in $out")
         assertTrue(positionId in out, "protocol $protocol ($version): no spawn position in $out")
-        channel.finishAndReleaseAll()
+        return channel
     }
 
     @Test

@@ -10,7 +10,6 @@
     <ID>MagicNumber:VarIntFrameDecoder.kt:VarIntFrameDecoder$0x80</ID>
     <ID>MagicNumber:VarIntFrameDecoder.kt:VarIntFrameDecoder$7</ID>
     <ID>MaxLineLength:ConnectionHandler.kt:ConnectionHandler$RegistryDataPacket(registry.registryId, registry.entries.map { RegistryDataPacket.Entry(it.key, null) })</ID>
-    <ID>MaxLineLength:ConnectionHandler.kt:ConnectionHandler$ctx.write(PlayerPositionPacket(x = 0.0, y = if (waitsForChunks) 64.0 else ABOVE_BUILD_LIMIT, z = 0.0, yaw = 0f, pitch = 0f, flags = 0, teleportId = 1))</ID>
     <ID>MaxLineLength:ConnectionHandler.kt:ConnectionHandler$if</ID>
     <ID>MaxLineLength:PacketDecoder.kt:PacketDecoder$throw DecoderException("IN ${connection.state}/0x%02x -> %s: %d bytes remaining".format(id, packet.javaClass.simpleName, msg.readableBytes()))</ID>
     <ID>ReturnCount:VarIntFrameDecoder.kt:VarIntFrameDecoder$override fun decode</ID>

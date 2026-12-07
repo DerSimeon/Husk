@@ -12,14 +12,20 @@ import io.netty.channel.nio.NioIoHandler
 import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioServerSocketChannel
 import io.netty.handler.timeout.ReadTimeoutHandler
+import lol.simeon.husk.HuskServerImpl
 import lol.simeon.husk.config.HuskConfig
+import lol.simeon.husk.event.EventBusImpl
 import lol.simeon.husk.logging.Log
 import lol.simeon.husk.protocol.RegistryStore
 import lol.simeon.husk.session.Connection
 import java.util.concurrent.TimeUnit
 
 /** Owns the Netty accept loop. Picks the fastest available transport. */
-class NettyServer(private val config: HuskConfig) {
+class NettyServer(
+    private val config: HuskConfig,
+    private val server: HuskServerImpl,
+    private val events: EventBusImpl,
+) {
     private val boss: EventLoopGroup
     private val worker: EventLoopGroup
     private val serverChannel: Class<out ServerChannel>
@@ -64,7 +70,7 @@ class NettyServer(private val config: HuskConfig) {
 
                     pipeline.addLast("packet_decoder", PacketDecoder(connection))
                     pipeline.addLast("packet_encoder", PacketEncoder(connection))
-                    pipeline.addLast("handler", ConnectionHandler(connection, config, registries))
+                    pipeline.addLast("handler", ConnectionHandler(connection, config, registries, server, events))
                     // TODO: compression stages once Set Compression is sent.
                 }
             })

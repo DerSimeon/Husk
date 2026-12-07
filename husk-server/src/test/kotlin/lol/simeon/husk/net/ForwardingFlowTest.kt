@@ -3,9 +3,11 @@ package lol.simeon.husk.net
 import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.embedded.EmbeddedChannel
+import lol.simeon.husk.HuskServerImpl
 import lol.simeon.husk.config.ForwardingConfig
 import lol.simeon.husk.config.HuskConfig
 import lol.simeon.husk.config.PingConfig
+import lol.simeon.husk.event.EventBusImpl
 import lol.simeon.husk.protocol.RegistryStore
 import lol.simeon.husk.session.Connection
 import lol.simeon.mycelium.ByteMessage
@@ -32,7 +34,7 @@ class ForwardingFlowTest {
         return EmbeddedChannel(
             VarIntFrameDecoder(), VarIntFrameEncoder(),
             PacketDecoder(connection), PacketEncoder(connection),
-            ConnectionHandler(connection, config, RegistryStore()),
+            ConnectionHandler(connection, config, RegistryStore(), HuskServerImpl("test"), EventBusImpl()),
         )
     }
 

@@ -2,8 +2,16 @@ package lol.simeon.husk.net
 
 import io.netty.channel.ChannelHandlerContext
 import io.netty.channel.SimpleChannelInboundHandler
+import lol.simeon.husk.HuskServerImpl
+import lol.simeon.husk.api.event.PlayerJoinEvent
+import lol.simeon.husk.api.event.PlayerLoginEvent
+import lol.simeon.husk.api.event.PlayerQuitEvent
+import lol.simeon.husk.api.event.PluginMessageEvent
 import lol.simeon.husk.config.HuskConfig
+import lol.simeon.husk.event.EventBusImpl
 import lol.simeon.husk.logging.Log
+import lol.simeon.husk.player.Identity
+import lol.simeon.husk.player.PlayerImpl
 import lol.simeon.husk.protocol.RegistryStore
 import lol.simeon.husk.protocol.ServerboundPacket
 import lol.simeon.husk.protocol.packet.CodecRegistryDataPacket
@@ -30,14 +38,17 @@ import lol.simeon.husk.protocol.packet.PongResponsePacket
 import lol.simeon.husk.protocol.packet.RegistryDataPacket
 import lol.simeon.husk.protocol.packet.SelectKnownPacksPacket
 import lol.simeon.husk.protocol.packet.ServerKeepAlivePacket
+import lol.simeon.husk.protocol.packet.ServerboundPluginMessagePacket
 import lol.simeon.husk.protocol.packet.SetCenterChunkPacket
 import lol.simeon.husk.protocol.packet.StatusRequestPacket
 import lol.simeon.husk.protocol.packet.StatusResponsePacket
 import lol.simeon.husk.session.Connection
 import lol.simeon.husk.session.ConnectionState
 import lol.simeon.mycelium.Version
+import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.minimessage.MiniMessage
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
+import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -53,12 +64,19 @@ class ConnectionHandler(
     private val connection: Connection,
     private val config: HuskConfig,
     private val registries: RegistryStore,
+    private val server: HuskServerImpl,
+    private val events: EventBusImpl,
 ) : SimpleChannelInboundHandler<ServerboundPacket>() {
 
     override fun channelRead0(ctx: ChannelHandlerContext, packet: ServerboundPacket) {
         when (packet) {
             is HandshakePacket -> {
                 connection.protocol = packet.protocolVersion
+                // Forge and BungeeCord legacy forwarding append NUL-separated data to the host.
+                virtualHost = InetSocketAddress.createUnresolved(
+                    packet.serverAddress.substringBefore('\u0000'),
+                    packet.serverPort,
+                )
                 connection.state = when (packet.nextState) {
                     STATUS_INTENT -> ConnectionState.STATUS
                     else -> ConnectionState.LOGIN // 2 = login, 3 = transfer (both enter login)
@@ -104,6 +122,10 @@ class ConnectionHandler(
 
             is ServerKeepAlivePacket -> Unit // client alive; nothing to do
 
+            is ServerboundPluginMessagePacket -> player?.let {
+                events.publishAsync(PluginMessageEvent(it, packet.channel, packet.data))
+            }
+
             else -> Log.info("Received ${packet.javaClass.simpleName} in ${connection.state}")
         }
     }
@@ -139,7 +161,7 @@ class ConnectionHandler(
 
     private fun onLoginStart(ctx: ChannelHandlerContext, packet: LoginStartPacket) {
         if (!config.forwarding.velocityModern) {
-            completeLogin(ctx, packet.uuid ?: offlineUuid(packet.username), packet.username)
+            completeLogin(ctx, Identity(packet.uuid ?: offlineUuid(packet.username), packet.username))
         } else if (connection.protocol < VELOCITY_MIN_PROTOCOL) {
             ctx.disconnectLogin("This server requires a 1.13+ client connecting through the proxy.")
         } else {
@@ -158,15 +180,32 @@ class ConnectionHandler(
             Log.warn("Rejected ${pendingLoginName ?: "?"} from $from: no valid Velocity forwarding data")
             ctx.disconnectLogin("Unable to verify player details. Connect through the proxy.")
         } else {
-            completeLogin(ctx, profile.uuid, profile.username)
+            completeLogin(ctx, Identity(profile.uuid, profile.username))
         }
     }
 
-    private fun completeLogin(ctx: ChannelHandlerContext, uuid: UUID, username: String) {
-        playerUuid = uuid
-        playerName = username
-        Log.info("Login: $username ($uuid) on ${connection.protocolVersion}")
-        ctx.writeAndFlush(LoginSuccessPacket(uuid, username))
+    /** Lets roots veto the login (on the event thread), then answers on the channel's loop. */
+    private fun completeLogin(ctx: ChannelHandlerContext, identity: Identity) {
+        val remote = remoteAddress(ctx, identity)
+        val event = PlayerLoginEvent(identity.uuid, identity.username, connection.protocolVersion, remote)
+        events.publishAsync(event).whenComplete { result, _ ->
+            val loop = ctx.executor()
+            val finish = Runnable { finishLogin(ctx, identity, result) }
+            if (loop.inEventLoop()) finish.run() else loop.execute(finish)
+        }
+    }
+
+    private fun finishLogin(ctx: ChannelHandlerContext, identity: Identity, event: PlayerLoginEvent) {
+        if (!ctx.channel().isActive) return
+        val denied = event.denyReason
+        if (denied != null) {
+            Log.info("Login denied by a root: ${identity.username} (${identity.uuid})")
+            ctx.disconnectLogin(denied)
+            return
+        }
+        this.identity = identity
+        Log.info("Login: ${identity.username} (${identity.uuid}) on ${connection.protocolVersion}")
+        ctx.writeAndFlush(LoginSuccessPacket(identity.uuid, identity.username))
         // Pre-1.20.2 clients jump straight to PLAY after Login Success; newer ones send
         // Login Acknowledged first (handled above) to enter CONFIGURATION.
         if (!connection.protocolVersion.isAtLeast(Version.MINECRAFT_1_20_2)) {
@@ -193,7 +232,7 @@ class ConnectionHandler(
         )
         // flags: invulnerable | flying | allow-flying; fly speed 0 = spectator can't move.
         ctx.write(PlayerAbilitiesPacket(flags = 0x07, flyingSpeed = 0f, fovModifier = 0.1f))
-        if (config.playerList) ctx.write(PlayerInfoAddPacket(playerUuid, playerName, gamemode = SPECTATOR))
+        if (config.playerList) ctx.write(PlayerInfoAddPacket(identity.uuid, identity.username, gamemode = SPECTATOR))
 
         // 1.20.3+ holds the "Loading terrain" screen until the spawn chunk arrives, so send empty
         // chunks around spawn. Older clients get none: pre-1.18 close the screen on the position
@@ -209,10 +248,32 @@ class ConnectionHandler(
             }
         }
 
-        ctx.write(PlayerPositionPacket(x = 0.0, y = if (waitsForChunks) 64.0 else ABOVE_BUILD_LIMIT, z = 0.0, yaw = 0f, pitch = 0f, flags = 0, teleportId = 1))
+        val spawnY = if (waitsForChunks) SPAWN_Y else ABOVE_BUILD_LIMIT
+        ctx.write(PlayerPositionPacket(x = 0.0, y = spawnY, z = 0.0, yaw = 0f, pitch = 0f, flags = 0, teleportId = 1))
         if (waitsForChunks) ctx.write(GameEventPacket(reason = LEVEL_CHUNKS_LOAD_START))
         ctx.flush()
         startKeepAlive(ctx)
+        join(ctx, spawnY)
+    }
+
+    /** The client is spawned: register its [Player] and tell the roots. */
+    private fun join(ctx: ChannelHandlerContext, spawnY: Double) {
+        val joined = PlayerImpl(
+            ctx.channel(), connection, identity, remoteAddress(ctx, identity), virtualHost, spawnY,
+        )
+        player = joined
+        server.register(joined)?.disconnect(Component.text("You logged in from another location"))
+        events.publishAsync(PlayerJoinEvent(joined))
+    }
+
+    /** The forwarded client IP when Velocity vouched for one, else the socket peer. */
+    private fun remoteAddress(ctx: ChannelHandlerContext, identity: Identity): InetSocketAddress {
+        val socket = ctx.channel().remoteAddress() as? InetSocketAddress
+        return when {
+            identity.address != null -> InetSocketAddress(identity.address, socket?.port ?: 0)
+            socket != null -> socket
+            else -> InetSocketAddress.createUnresolved("unknown", 0) // non-IP transport (tests)
+        }
     }
 
     private fun startKeepAlive(ctx: ChannelHandlerContext) {
@@ -226,6 +287,11 @@ class ConnectionHandler(
     override fun channelInactive(ctx: ChannelHandlerContext) {
         keepAlive?.cancel(false)
         keepAlive = null
+        val quit = player ?: return
+        player = null
+        quit.onQuit()
+        server.unregister(quit)
+        events.publishAsync(PlayerQuitEvent(quit))
     }
 
     /**
@@ -237,7 +303,7 @@ class ConnectionHandler(
         val description = GsonComponentSerializer.gson()
             .serialize(MiniMessage.miniMessage().deserialize(config.ping.description))
         return """{"version":{"name":"${escape(config.ping.versionName)}","protocol":$protocol},""" +
-            """"players":{"max":${config.maxPlayers},"online":0,"sample":[]},""" +
+            """"players":{"max":${config.maxPlayers},"online":${server.players().size},"sample":[]},""" +
             """"description":$description}"""
     }
 
@@ -250,8 +316,9 @@ class ConnectionHandler(
     }
 
     private var keepAlive: ScheduledFuture<*>? = null
-    private var playerUuid: UUID = UUID(0, 0)
-    private var playerName: String = "player"
+    private var identity = Identity(UUID(0, 0), "player")
+    private var virtualHost: InetSocketAddress = InetSocketAddress.createUnresolved("", 0)
+    private var player: PlayerImpl? = null
     private var pendingLoginName: String? = null
 
     private companion object {
@@ -286,5 +353,6 @@ class ConnectionHandler(
         const val VIEW_DISTANCE = 2 // send a (2r+1)² square of empty chunks around spawn
         const val DEFAULT_SECTIONS = 16 // fallback dimension height (256) / 16
         const val ABOVE_BUILD_LIMIT = 1024.0 // above every vanilla dimension's max build height
+        const val SPAWN_Y = 64.0
     }
 }
