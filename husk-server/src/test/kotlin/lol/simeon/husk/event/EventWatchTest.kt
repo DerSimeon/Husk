@@ -63,6 +63,16 @@ class EventWatchTest {
     }
 
     @Test
+    fun `publishing on a closed bus with hang warnings on does not throw`() {
+        val bus = bus(EventWatchConfig(hangWarningMs = 50))
+        bus.subscribe<PlayerJoinEvent> { }
+        bus.close()
+
+        bus.publish(PlayerJoinEvent(FakePlayer()))
+        assertTrue(bus.publishAsync(PlayerJoinEvent(FakePlayer())).isDone)
+    }
+
+    @Test
     fun `both checks are off by default`() {
         val bus = bus(EventWatchConfig())
         val release = CountDownLatch(1)

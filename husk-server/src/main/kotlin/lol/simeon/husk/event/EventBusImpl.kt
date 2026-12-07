@@ -12,7 +12,7 @@ import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,23 +37,40 @@ class EventBusImpl(
     private val subscriptions = CopyOnWriteArrayList<Subscription>()
     private val executors = ConcurrentHashMap<String, Executor>()
     private val pending = ConcurrentHashMap<String, AtomicInteger>()
-    private val watchdog: ScheduledExecutorService? =
-        if (watch.hangWarningMs > 0) Executors.newSingleThreadScheduledExecutor(::watchdogThread) else null
+    // Cancelled checks are removed at once, not left queued until their delay runs out.
+    private val watchdog: ScheduledThreadPoolExecutor? = if (watch.hangWarningMs > 0) {
+        ScheduledThreadPoolExecutor(1, ::watchdogThread).apply { removeOnCancelPolicy = true }
+    } else {
+        null
+    }
 
     @Volatile
     private var closed = false
 
     override fun <T : Event> subscribe(type: Class<T>, handler: (T) -> Unit) = subscribe(SERVER, type, handler)
 
+    /**
+     * Subscribing creates [owner]'s executor; publishing only looks it up. So once
+     * [unsubscribeAll] removed it, an event published concurrently can't bring it back.
+     */
     @Suppress("UNCHECKED_CAST")
     fun <T : Event> subscribe(owner: String, type: Class<T>, handler: (T) -> Unit) {
+        check(!closed) { "event bus is closed" }
+        executors.computeIfAbsent(owner, executorFor)
         subscriptions += Subscription(owner, type, handler as (Any) -> Unit)
     }
 
-    /** Drops [owner]'s handlers and, once its queued events ran, its thread. */
+    /**
+     * Drops [owner]'s handlers and its thread, waiting (up to [DRAIN_TIMEOUT_S] s) for events
+     * already queued to finish, so the caller can then disable the root and close its classes.
+     */
     fun unsubscribeAll(owner: String) {
         subscriptions.removeIf { it.owner == owner }
-        (executors.remove(owner) as? ExecutorService)?.shutdown()
+        val executor = executors.remove(owner) as? ExecutorService ?: return
+        executor.shutdown()
+        if (!executor.awaitTermination(DRAIN_TIMEOUT_S, TimeUnit.SECONDS)) {
+            Log.warn("Root '$owner' still handling events after ${DRAIN_TIMEOUT_S}s; disabling it anyway")
+        }
     }
 
     /** The bus as one root sees it: its subscriptions are tagged with [owner]. */
@@ -88,17 +105,23 @@ class EventBusImpl(
      * for [EventWatchConfig.hangWarningMs]. Returns the callback to run when the handler returns.
      */
     private fun watchHang(owner: String, event: Event): (() -> Unit)? {
-        val dog = watchdog ?: return null
         val thread = Thread.currentThread()
         val started = System.nanoTime()
         val name = event.javaClass.simpleName
         val hung = AtomicBoolean()
-        val check = dog.schedule({
+        val warn = Runnable {
             hung.set(true)
             val stack = thread.stackTrace.take(STACK_DEPTH).joinToString("\n") { "    at $it" }
             val limit = watch.hangWarningMs
             Log.warn("Root '$owner' has been handling $name for over $limit ms on ${thread.name}:\n$stack")
-        }, watch.hangWarningMs, TimeUnit.MILLISECONDS)
+        }
+        val check = watchdog?.let { dog ->
+            try {
+                dog.schedule(warn, watch.hangWarningMs, TimeUnit.MILLISECONDS)
+            } catch (_: RejectedExecutionException) {
+                null // bus closed: nothing to watch for
+            }
+        } ?: return null
         return {
             check.cancel(false)
             if (hung.get()) {
@@ -130,9 +153,9 @@ class EventBusImpl(
         return CompletableFuture.allOf(*done.toTypedArray()).handle { _, _ -> event }
     }
 
-    /** Runs [task] on [owner]'s executor; null if the bus or that executor is shut down. */
+    /** Runs [task] on [owner]'s executor; null if the bus is closed or [owner] was unsubscribed. */
     private fun submit(owner: String, task: () -> Unit): CompletableFuture<Any?>? {
-        if (closed) return null
+        val executor = executors[owner]?.takeUnless { closed } ?: return null
         val queued = pending.computeIfAbsent(owner) { AtomicInteger() }
         val count = queued.incrementAndGet()
         if (watch.backlogWarning > 0 && count == watch.backlogWarning + 1) {
@@ -146,7 +169,7 @@ class EventBusImpl(
                 } finally {
                     queued.decrementAndGet()
                 }
-            }, executors.computeIfAbsent(owner, executorFor))
+            }, executor)
         } catch (_: RejectedExecutionException) {
             queued.decrementAndGet()
             null
@@ -163,6 +186,7 @@ class EventBusImpl(
     private companion object {
         const val SERVER = "server"
         const val STACK_DEPTH = 12
+        const val DRAIN_TIMEOUT_S = 5L
         val TIMED_OUT = Any()
 
         fun watchdogThread(task: Runnable) = Thread(task, "husk-events-watchdog").apply { isDaemon = true }

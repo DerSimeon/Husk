@@ -13,6 +13,7 @@ import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -72,6 +73,35 @@ class EventBusImplTest {
         assertTrue(result.isDenied)
         assertEquals(listOf("todo", "after"), seen)
         bus.publish(PlayerJoinEvent(FakePlayer())) // the sync path survives it too
+    }
+
+    @Test
+    fun `unsubscribeAll waits for the root's running handler before returning`() {
+        val started = CountDownLatch(1)
+        var finished = false
+        bus.forOwner("busy").subscribe<PlayerJoinEvent> {
+            started.countDown()
+            Thread.sleep(200)
+            finished = true
+        }
+        bus.publishAsync(PlayerJoinEvent(FakePlayer()))
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+
+        bus.unsubscribeAll("busy")
+
+        assertTrue(finished, "unsubscribeAll returned while the handler still ran")
+    }
+
+    @Test
+    fun `publishing after unsubscribeAll does not bring the root's thread back`() {
+        val made = mutableListOf<String>()
+        val counting = EventBusImpl { owner -> made += owner; Executor(Runnable::run) }
+        counting.forOwner("gone").subscribe<PlayerJoinEvent> { error("must not run") }
+
+        counting.unsubscribeAll("gone")
+        counting.publishAsync(PlayerJoinEvent(FakePlayer())).get(5, TimeUnit.SECONDS)
+
+        assertEquals(listOf("gone"), made)
     }
 
     @Test
