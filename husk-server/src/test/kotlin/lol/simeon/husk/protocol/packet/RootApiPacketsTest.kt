@@ -9,6 +9,7 @@ import lol.simeon.mycelium.Version
 import net.kyori.adventure.key.Key
 import net.kyori.adventure.sound.Sound
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.format.NamedTextColor
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -90,6 +91,21 @@ class RootApiPacketsTest {
         val v1191 = encode(SystemChatPacket(Component.text("hi"), overlay = true), Version.MINECRAFT_1_19_1)
         v1191.readString()
         assertEquals(true, v1191.buf.readBoolean())
+    }
+
+    @Test
+    fun `plain and styled components encode on every version`() {
+        val styled = Component.text("hi", NamedTextColor.RED)
+        for (version in Version.entries.filter { it.protocol > 0 }) {
+            encode(SystemChatPacket(Component.text("hi"), overlay = false), version)
+            encode(SystemChatPacket(styled, overlay = false), version)
+            encode(DisconnectPacket(Component.text("bye")), version)
+        }
+        // 1.20.3+ plain text is a nameless NBT string root: tag 8, u16 length, UTF-8.
+        val nbt = encode(DisconnectPacket(Component.text("bye")), Version.MINECRAFT_1_20_3)
+        assertEquals(8, nbt.buf.readByte().toInt())
+        assertEquals("bye", java.io.DataInputStream(io.netty.buffer.ByteBufInputStream(nbt.buf)).readUTF())
+        assertEquals(0x0a, encode(DisconnectPacket(styled), Version.MINECRAFT_1_20_3).buf.readByte().toInt())
     }
 
     @Test

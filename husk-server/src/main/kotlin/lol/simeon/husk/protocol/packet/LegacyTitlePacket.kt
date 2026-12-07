@@ -1,6 +1,7 @@
 package lol.simeon.husk.protocol.packet
 
 import lol.simeon.husk.protocol.ClientboundPacket
+import lol.simeon.husk.protocol.writeComponentSafe
 import lol.simeon.mycelium.ByteMessage
 import lol.simeon.mycelium.Version
 import net.kyori.adventure.text.Component
@@ -21,7 +22,7 @@ class LegacyTitlePacket(
         val shifted = action.ordinal > Action.ACTION_BAR.ordinal && !version.isAtLeast(Version.MINECRAFT_1_11)
         buf.writeVarInt(if (shifted) action.ordinal - 1 else action.ordinal)
         when (action) {
-            Action.TITLE, Action.SUBTITLE, Action.ACTION_BAR -> buf.writeComponent(requireNotNull(text), version)
+            Action.TITLE, Action.SUBTITLE, Action.ACTION_BAR -> buf.writeComponentSafe(requireNotNull(text), version)
             Action.TIMES -> requireNotNull(times).forEach { buf.buf.writeInt(it) }
             Action.CLEAR, Action.RESET -> Unit
         }

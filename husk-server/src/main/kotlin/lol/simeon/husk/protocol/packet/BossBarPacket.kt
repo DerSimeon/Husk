@@ -1,6 +1,7 @@
 package lol.simeon.husk.protocol.packet
 
 import lol.simeon.husk.protocol.ClientboundPacket
+import lol.simeon.husk.protocol.writeComponentSafe
 import lol.simeon.mycelium.ByteMessage
 import lol.simeon.mycelium.Version
 import net.kyori.adventure.text.Component
@@ -22,7 +23,7 @@ class BossBarPacket(val uuid: UUID, val action: Action) : ClientboundPacket {
     ) : Action {
         override val id = 0
         override fun encode(buf: ByteMessage, version: Version) {
-            buf.writeComponent(title, version)
+            buf.writeComponentSafe(title, version)
             buf.buf.writeFloat(health)
             buf.writeVarInt(color)
             buf.writeVarInt(division)
@@ -42,7 +43,7 @@ class BossBarPacket(val uuid: UUID, val action: Action) : ClientboundPacket {
 
     class UpdateTitle(val title: Component) : Action {
         override val id = 3
-        override fun encode(buf: ByteMessage, version: Version) = buf.writeComponent(title, version)
+        override fun encode(buf: ByteMessage, version: Version) = buf.writeComponentSafe(title, version)
     }
 
     class UpdateStyle(val color: Int, val division: Int) : Action {
