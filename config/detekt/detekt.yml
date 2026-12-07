@@ -1,6 +1,14 @@
 # Overrides on top of detekt's default config (buildUponDefaultConfig = true).
 
+complexity:
+  TooManyFunctions:
+    # Implementing an interface (Adventure's Audience, Netty handlers) is not a design smell.
+    ignoreOverridden: true
+
 style:
   MagicNumber:
     # Packet ids, protocol numbers and field widths are the wire format itself.
     excludes: ['**/protocol/**', '**/test/**']
+  # Off by default in detekt 2.0.0-alpha.7; one top-level class/object/interface per file.
+  OneTopLevelClassOrObjectPerFile:
+    active: true

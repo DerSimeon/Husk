@@ -9,6 +9,7 @@ dependencies {
     implementation(libs.typesafe.config) // HOCON config parsing
     implementation(libs.adventure.minimessage) // MiniMessage MOTD parsing
     implementation(libs.adventure.gson)         // Component -> status JSON
+    implementation(libs.adventure.json.legacy)  // pre-1.16 item/entity hovers (SNBT)
     testImplementation(kotlin("test"))
 }
 

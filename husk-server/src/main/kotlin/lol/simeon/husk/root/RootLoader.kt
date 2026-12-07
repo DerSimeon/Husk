@@ -9,13 +9,6 @@ import java.nio.file.Path
 import java.util.jar.JarFile
 import kotlin.io.path.name
 
-/** A root instantiated from a jar, with its descriptor and owning classloader. */
-data class LoadedRoot(
-    val root: Root,
-    val descriptor: RootDescriptor,
-    val classLoader: URLClassLoader,
-)
-
 /**
  * Scans [rootsDir] for `*.jar`, reads each jar's `Husk-Root-*` manifest attributes,
  * and instantiates the `Husk-Root-Main` class.

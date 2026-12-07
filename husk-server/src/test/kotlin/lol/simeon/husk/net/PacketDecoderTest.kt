@@ -2,8 +2,10 @@ package lol.simeon.husk.net
 
 import io.netty.buffer.Unpooled
 import io.netty.channel.embedded.EmbeddedChannel
+import lol.simeon.husk.HuskServerImpl
 import lol.simeon.husk.config.HuskConfig
 import lol.simeon.husk.config.PingConfig
+import lol.simeon.husk.event.EventBusImpl
 import lol.simeon.husk.protocol.RegistryStore
 import lol.simeon.husk.session.Connection
 import lol.simeon.husk.session.ConnectionState
@@ -25,7 +27,7 @@ class PacketDecoderTest {
         val channel = EmbeddedChannel(
             VarIntFrameDecoder(),
             PacketDecoder(connection),
-            ConnectionHandler(connection, testConfig, RegistryStore()),
+            ConnectionHandler(connection, testConfig, RegistryStore(), HuskServerImpl("test"), EventBusImpl()),
         )
 
         // Build the packet body: id(0x00), protocol, address, port, nextState(2 = login).

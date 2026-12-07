@@ -1,7 +1,9 @@
 package lol.simeon.husk.net
 
 import io.netty.buffer.Unpooled
+import lol.simeon.husk.api.player.ProfileProperty
 import lol.simeon.mycelium.ByteMessage
+import java.net.InetAddress
 import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -19,7 +21,9 @@ class VelocityForwardingTest {
         buf.writeString("203.0.113.9")
         buf.writeUUID(uuid)
         buf.writeString(name)
-        buf.writeVarInt(0) // no properties
+        buf.writeVarInt(2)
+        buf.writeString("textures"); buf.writeString("skin-data"); buf.writeBoolean(true); buf.writeString("sig")
+        buf.writeString("unsigned"); buf.writeString("v"); buf.writeBoolean(false)
         return ByteArray(buf.buf.readableBytes()).also { buf.buf.readBytes(it) }
     }
 
@@ -33,6 +37,11 @@ class VelocityForwardingTest {
         val profile = assertNotNull(VelocityForwarding.verify("s3cret", signed("s3cret", payload("Tester"))))
         assertEquals(uuid, profile.uuid)
         assertEquals("Tester", profile.username)
+        assertEquals(InetAddress.ofLiteral("203.0.113.9"), profile.address)
+        assertEquals(
+            listOf(ProfileProperty("textures", "skin-data", "sig"), ProfileProperty("unsigned", "v", null)),
+            profile.properties,
+        )
     }
 
     @Test

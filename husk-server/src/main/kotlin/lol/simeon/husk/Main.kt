@@ -25,17 +25,18 @@ fun main() {
     val config = HuskConfig.load()
     Log.success("Config loaded (port ${config.port}, max ${config.maxPlayers})")
 
-    val events = EventBusImpl()
+    val events = EventBusImpl(config.events)
     val scheduler = SchedulerImpl()
     val server = HuskServerImpl(VERSION)
 
-    val net = NettyServer(config)
+    val net = NettyServer(config, server, events)
     try {
         net.start()
     } catch (e: Exception) {
         Log.error("Could not bind ${config.host}:${config.port} — ${e.message}. Is another server already running?")
         net.stop()
         scheduler.close()
+        events.close()
         exitProcess(1)
     }
 
@@ -50,6 +51,7 @@ fun main() {
         roots.disableAll()
         net.stop()
         scheduler.close()
+        events.close()
     })
 
     val seconds = (System.nanoTime() - startedAt) / 1_000_000_000.0
