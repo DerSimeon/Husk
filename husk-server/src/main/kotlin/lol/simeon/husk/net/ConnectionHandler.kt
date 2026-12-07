@@ -178,7 +178,9 @@ class ConnectionHandler(
 
     private fun onLoginStart(ctx: ChannelHandlerContext, packet: LoginStartPacket) {
         if (!config.forwarding.velocityModern) {
-            completeLogin(ctx, Identity(packet.uuid ?: offlineUuid(packet.username), packet.username))
+            // Offline mode, like vanilla: the client's claimed UUID is ignored, so it can't take
+            // over (and kick) another player's session by sending their UUID under its own name.
+            completeLogin(ctx, Identity(offlineUuid(packet.username), packet.username))
         } else if (connection.protocol < VELOCITY_MIN_PROTOCOL) {
             loginStep = LoginStep.DONE
             ctx.disconnectLogin("This server requires a 1.13+ client connecting through the proxy.")

@@ -162,7 +162,7 @@ class JoinFlowTest {
 
         val first = join(772)
         val a = System.identityHashCode(server.player("Tester"))
-        val second = join(772) // same UUID(1, 2)
+        val second = join(772) // same name, so same offline UUID
         val b = System.identityHashCode(server.player("Tester"))
         first.runPendingTasks() // the kick closes the first connection
         assertFalse(first.isActive)
@@ -171,6 +171,15 @@ class JoinFlowTest {
         assertTrue(second.isActive)
         first.finishAndReleaseAll()
         second.finishAndReleaseAll()
+    }
+
+    @Test
+    fun `without forwarding the client's uuid is ignored for the offline one`() {
+        val channel = join(772) // the client claims UUID(1, 2)
+        val player = assertNotNull(server.player("Tester"))
+        assertEquals(offlineUuid("Tester"), player.uuid)
+        assertNull(server.player(UUID(1, 2)))
+        channel.finishAndReleaseAll()
     }
 
     @Test
