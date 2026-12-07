@@ -1,5 +1,6 @@
 package lol.simeon.husk.protocol.packet
 
+import lol.simeon.husk.api.player.ProfileProperty
 import lol.simeon.husk.protocol.ClientboundPacket
 import lol.simeon.mycelium.ByteMessage
 import lol.simeon.mycelium.Version
@@ -15,15 +16,16 @@ class PlayerInfoAddPacket(
     val name: String,
     val gamemode: Int,
     val latency: Int = 0,
+    val properties: List<ProfileProperty> = emptyList(),
 ) : ClientboundPacket {
     override fun encode(buf: ByteMessage, version: Version) {
         if (!version.isAtLeast(Version.MINECRAFT_1_19_3)) return encodeLegacy(buf, version)
         buf.buf.writeByte(ACTIONS)
         buf.writeVarInt(1) // one entry
         buf.writeUUID(uuid)
-        // add_player: profile name + (empty) properties
+        // add_player: profile name + properties (the skin, when forwarded)
         buf.writeString(name)
-        buf.writeVarInt(0)
+        buf.writeProperties(properties)
         buf.writeVarInt(gamemode) // update_game_mode
         buf.writeBoolean(true) // update_listed
         buf.writeVarInt(latency) // update_latency
@@ -34,7 +36,7 @@ class PlayerInfoAddPacket(
         buf.writeVarInt(1) // one entry
         buf.writeUUID(uuid)
         buf.writeString(name)
-        buf.writeVarInt(0) // properties
+        buf.writeProperties(properties)
         buf.writeVarInt(gamemode)
         buf.writeVarInt(latency)
         buf.writeBoolean(false) // no display name

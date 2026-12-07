@@ -4,6 +4,8 @@ import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.embedded.EmbeddedChannel
 import lol.simeon.husk.HuskServerImpl
+import lol.simeon.husk.api.event.PlayerLoginEvent
+import lol.simeon.husk.api.event.subscribe
 import lol.simeon.husk.config.ForwardingConfig
 import lol.simeon.husk.config.HuskConfig
 import lol.simeon.husk.config.PingConfig
@@ -28,13 +30,14 @@ class ForwardingFlowTest {
         ping = PingConfig(versionName = "Husk", protocol = -1, description = "test"),
         forwarding = ForwardingConfig(velocityModern = true, secret = secret),
     )
+    private val events = EventBusImpl { it.run() }
 
     private fun channel(): EmbeddedChannel {
         val connection = Connection()
         return EmbeddedChannel(
             VarIntFrameDecoder(), VarIntFrameEncoder(),
             PacketDecoder(connection), PacketEncoder(connection),
-            ConnectionHandler(connection, config, RegistryStore(), HuskServerImpl("test"), EventBusImpl()),
+            ConnectionHandler(connection, config, RegistryStore(), HuskServerImpl("test"), events),
         )
     }
 
@@ -65,7 +68,8 @@ class ForwardingFlowTest {
 
     private fun forwardingResponse(key: String): ByteArray {
         val body = ByteMessage(Unpooled.buffer()).apply {
-            writeVarInt(1); writeString("203.0.113.9"); writeUUID(forwardedUuid); writeString("Real"); writeVarInt(0)
+            writeVarInt(1); writeString("203.0.113.9"); writeUUID(forwardedUuid); writeString("Real")
+            writeVarInt(1); writeString("textures"); writeString("skin"); writeBoolean(true); writeString("sig")
         }.let { ByteArray(it.buf.readableBytes()).also { b -> it.buf.readBytes(b) } }
         val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key.toByteArray(), "HmacSHA256")) }
         return mac.doFinal(body) + body
@@ -73,6 +77,8 @@ class ForwardingFlowTest {
 
     @Test
     fun `asks the proxy for forwarding data, then logs in as the forwarded player`() {
+        val logins = mutableListOf<PlayerLoginEvent>()
+        events.subscribe<PlayerLoginEvent> { logins += it }
         val ch = channel()
         handshakeAndLogin(ch)
         val request = ch.drain().single()
@@ -85,6 +91,10 @@ class ForwardingFlowTest {
         assertEquals(0x02, success.first)
         assertEquals(forwardedUuid, success.second.readUUID())
         assertEquals("Real", success.second.readString(16))
+        assertEquals(1, success.second.readVarInt(), "forwarded properties in Login Success")
+        assertEquals("textures", success.second.readString())
+        assertEquals("skin", success.second.readString())
+        assertEquals("203.0.113.9", logins.single().remoteAddress.address.hostAddress)
         ch.finishAndReleaseAll()
     }
 

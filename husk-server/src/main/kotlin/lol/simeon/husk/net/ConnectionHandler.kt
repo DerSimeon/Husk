@@ -174,13 +174,13 @@ class ConnectionHandler(
 
     private fun onForwardingResponse(ctx: ChannelHandlerContext, packet: LoginPluginResponsePacket) {
         val expected = config.forwarding.velocityModern && packet.messageId == VELOCITY_MESSAGE_ID && packet.successful
-        val profile = if (expected) VelocityForwarding.verify(config.forwarding.secret, packet.data) else null
-        if (profile == null) {
+        val forwarded = if (expected) VelocityForwarding.verify(config.forwarding.secret, packet.data) else null
+        if (forwarded == null) {
             val from = ctx.channel().remoteAddress()
             Log.warn("Rejected ${pendingLoginName ?: "?"} from $from: no valid Velocity forwarding data")
             ctx.disconnectLogin("Unable to verify player details. Connect through the proxy.")
         } else {
-            completeLogin(ctx, Identity(profile.uuid, profile.username))
+            completeLogin(ctx, forwarded)
         }
     }
 
@@ -205,7 +205,7 @@ class ConnectionHandler(
         }
         this.identity = identity
         Log.info("Login: ${identity.username} (${identity.uuid}) on ${connection.protocolVersion}")
-        ctx.writeAndFlush(LoginSuccessPacket(identity.uuid, identity.username))
+        ctx.writeAndFlush(LoginSuccessPacket(identity.uuid, identity.username, identity.properties))
         // Pre-1.20.2 clients jump straight to PLAY after Login Success; newer ones send
         // Login Acknowledged first (handled above) to enter CONFIGURATION.
         if (!connection.protocolVersion.isAtLeast(Version.MINECRAFT_1_20_2)) {
@@ -232,7 +232,10 @@ class ConnectionHandler(
         )
         // flags: invulnerable | flying | allow-flying; fly speed 0 = spectator can't move.
         ctx.write(PlayerAbilitiesPacket(flags = 0x07, flyingSpeed = 0f, fovModifier = 0.1f))
-        if (config.playerList) ctx.write(PlayerInfoAddPacket(identity.uuid, identity.username, gamemode = SPECTATOR))
+        if (config.playerList) {
+            val properties = identity.properties
+            ctx.write(PlayerInfoAddPacket(identity.uuid, identity.username, SPECTATOR, properties = properties))
+        }
 
         // 1.20.3+ holds the "Loading terrain" screen until the spawn chunk arrives, so send empty
         // chunks around spawn. Older clients get none: pre-1.18 close the screen on the position
