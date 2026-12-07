@@ -94,11 +94,14 @@ class ConnectionHandler(
             is PingRequestPacket -> ctx.writeAndFlush(PongResponsePacket(packet.payload))
                 .addListener { ctx.close() }
 
-            is LoginStartPacket -> onLoginStart(ctx, packet)
+            is LoginStartPacket -> if (expect(ctx, LoginStep.START, packet)) onLoginStart(ctx, packet)
 
-            is LoginPluginResponsePacket -> onForwardingResponse(ctx, packet)
+            is LoginPluginResponsePacket -> if (expect(ctx, LoginStep.FORWARDING, packet)) {
+                onForwardingResponse(ctx, packet)
+            }
 
-            is LoginAcknowledgedPacket -> {
+            is LoginAcknowledgedPacket -> if (expect(ctx, LoginStep.SUCCESS_SENT, packet)) {
+                loginStep = LoginStep.DONE
                 connection.state = ConnectionState.CONFIGURATION
                 Log.info("Login acknowledged -> CONFIGURATION")
                 if (connection.protocolVersion.isAtLeast(Version.MINECRAFT_1_20_5)) {
@@ -160,13 +163,27 @@ class ConnectionHandler(
         ctx.writeAndFlush(FinishConfigurationPacket())
     }
 
+    /**
+     * True if the connection is at [step]. Otherwise the client sent [packet] out of order (a
+     * second Login Start, Login Acknowledged before Login Success, ...): skipping a step would skip
+     * forwarding or the roots' veto, so the connection is closed.
+     */
+    private fun expect(ctx: ChannelHandlerContext, step: LoginStep, packet: ServerboundPacket): Boolean {
+        if (loginStep == step) return true
+        Log.warn("${packet.javaClass.simpleName} from ${ctx.channel().remoteAddress()} during $loginStep; closing")
+        ctx.close()
+        return false
+    }
+
     private fun onLoginStart(ctx: ChannelHandlerContext, packet: LoginStartPacket) {
         if (!config.forwarding.velocityModern) {
             completeLogin(ctx, Identity(packet.uuid ?: offlineUuid(packet.username), packet.username))
         } else if (connection.protocol < VELOCITY_MIN_PROTOCOL) {
+            loginStep = LoginStep.DONE
             ctx.disconnectLogin("This server requires a 1.13+ client connecting through the proxy.")
         } else {
             // Don't trust the claimed name/UUID: ask the proxy for its signed player info first.
+            loginStep = LoginStep.FORWARDING
             pendingLoginName = packet.username
             val request = byteArrayOf(VelocityForwarding.REQUEST_VERSION)
             ctx.writeAndFlush(LoginPluginRequestPacket(VELOCITY_MESSAGE_ID, VelocityForwarding.CHANNEL, request))
@@ -179,6 +196,7 @@ class ConnectionHandler(
         if (forwarded == null) {
             val from = ctx.channel().remoteAddress()
             Log.warn("Rejected ${pendingLoginName ?: "?"} from $from: no valid Velocity forwarding data")
+            loginStep = LoginStep.DONE
             ctx.disconnectLogin("Unable to verify player details. Connect through the proxy.")
         } else {
             completeLogin(ctx, forwarded)
@@ -187,6 +205,7 @@ class ConnectionHandler(
 
     /** Lets roots veto the login (on their event threads), then answers on the channel's loop. */
     private fun completeLogin(ctx: ChannelHandlerContext, identity: Identity) {
+        loginStep = LoginStep.VERIFYING
         val remote = remoteAddress(ctx, identity)
         val event = PlayerLoginEvent(identity.uuid, identity.username, connection.protocolVersion, remote)
         events.publishAsync(event, LOGIN_TIMEOUT).whenComplete { result, _ ->
@@ -201,15 +220,18 @@ class ConnectionHandler(
         val denied = event.denyReason
         if (denied != null) {
             Log.info("Login denied by a root: ${identity.username} (${identity.uuid})")
+            loginStep = LoginStep.DONE
             ctx.disconnectLogin(denied)
             return
         }
         this.identity = identity
         Log.info("Login: ${identity.username} (${identity.uuid}) on ${connection.protocolVersion}")
+        loginStep = LoginStep.SUCCESS_SENT
         ctx.writeAndFlush(LoginSuccessPacket(identity.uuid, identity.username, identity.properties))
         // Pre-1.20.2 clients jump straight to PLAY after Login Success; newer ones send
         // Login Acknowledged first (handled above) to enter CONFIGURATION.
         if (!connection.protocolVersion.isAtLeast(Version.MINECRAFT_1_20_2)) {
+            loginStep = LoginStep.DONE
             connection.state = ConnectionState.PLAY
             enterPlay(ctx)
         }
@@ -270,16 +292,6 @@ class ConnectionHandler(
         events.publishAsync(PlayerJoinEvent(joined))
     }
 
-    /** The forwarded client IP when Velocity vouched for one, else the socket peer. */
-    private fun remoteAddress(ctx: ChannelHandlerContext, identity: Identity): InetSocketAddress {
-        val socket = ctx.channel().remoteAddress() as? InetSocketAddress
-        return when {
-            identity.address != null -> InetSocketAddress(identity.address, socket?.port ?: 0)
-            socket != null -> socket
-            else -> InetSocketAddress.createUnresolved("unknown", 0) // non-IP transport (tests)
-        }
-    }
-
     private fun startKeepAlive(ctx: ChannelHandlerContext) {
         // Keep the interval under the read timeout so the client's response resets it before it fires.
         val intervalMs = (config.readTimeout / 2).coerceAtLeast(1000)
@@ -324,6 +336,7 @@ class ConnectionHandler(
     private var virtualHost: InetSocketAddress = InetSocketAddress.createUnresolved("", 0)
     private var player: PlayerImpl? = null
     private var pendingLoginName: String? = null
+    private var loginStep = LoginStep.START
 
     private companion object {
         /**

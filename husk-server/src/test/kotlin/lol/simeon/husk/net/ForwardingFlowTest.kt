@@ -4,6 +4,7 @@ import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.embedded.EmbeddedChannel
 import lol.simeon.husk.HuskServerImpl
+import lol.simeon.husk.api.event.PlayerJoinEvent
 import lol.simeon.husk.api.event.PlayerLoginEvent
 import lol.simeon.husk.api.event.subscribe
 import lol.simeon.husk.config.ForwardingConfig
@@ -20,6 +21,7 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /** Login through the real pipeline with Velocity modern forwarding enabled (1.21.8, protocol 772). */
 class ForwardingFlowTest {
@@ -117,6 +119,30 @@ class ForwardingFlowTest {
         ch.drain()
         ch.send(0x02) { writeVarInt(1); writeBoolean(false) }
         assertEquals(0x00, ch.drain().first().first)
+        ch.finishAndReleaseAll()
+    }
+
+    @Test
+    fun `closes a client that acknowledges a login it was never granted`() {
+        val joins = mutableListOf<Any>()
+        events.subscribe<PlayerJoinEvent> { joins += it }
+        val ch = channel()
+        handshakeAndLogin(ch)
+        ch.drain() // forwarding request
+        ch.send(0x03) {} // Login Acknowledged, skipping the forwarding response and Login Success
+
+        assertFalse(ch.isActive)
+        assertTrue(ch.drain().none { it.first == 0x02 }, "Login Success sent")
+        assertTrue(joins.isEmpty())
+        ch.finishAndReleaseAll()
+    }
+
+    @Test
+    fun `closes a client that sends Login Start twice`() {
+        val ch = channel()
+        handshakeAndLogin(ch)
+        ch.send(0x00) { writeString("Again"); writeUUID(UUID(2, 2)) }
+        assertFalse(ch.isActive)
         ch.finishAndReleaseAll()
     }
 }
