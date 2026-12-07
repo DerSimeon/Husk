@@ -109,6 +109,21 @@ class RootApiPacketsTest {
     }
 
     @Test
+    fun `styled and plain children mixed in one component encode as a compound list on 1_20_3+`() {
+        // Adventure writes {"extra":[{"color":"red","text":"Hi"}," there"],"text":""}: a mixed list.
+        val mixed = Component.text().append(Component.text("Hi", NamedTextColor.RED), Component.text(" there")).build()
+        for (version in Version.entries.filter { it.protocol > 0 }) {
+            encode(SystemChatPacket(mixed, overlay = false), version)
+        }
+
+        val tag = encode(DisconnectPacket(mixed), Version.MINECRAFT_1_20_3).readCompoundTag(Version.MINECRAFT_1_20_3)
+        val extra = tag.getList("extra")
+        assertEquals("Hi", extra.getCompound(0).getString("text"))
+        assertEquals("red", extra.getCompound(0).getString("color"))
+        assertEquals(" there", extra.getCompound(1).getString("text"))
+    }
+
+    @Test
     fun `legacy chat adds a nil sender uuid from 1_16 and maps up to 1_18_2`() {
         val packet = LegacyChatPacket(Component.text("hi"), LegacyChatPacket.SYSTEM)
         assertEquals(0x02, play.idOf(packet, Version.MINECRAFT_1_8))
