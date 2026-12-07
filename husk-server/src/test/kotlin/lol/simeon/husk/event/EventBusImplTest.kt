@@ -110,6 +110,20 @@ class EventBusImplTest {
     }
 
     @Test
+    fun `a disabled root can't subscribe again`() {
+        val made = mutableListOf<String>()
+        val counting = EventBusImpl { owner -> made += owner; Executor(Runnable::run) }
+        val late = counting.forOwner("gone")
+        late.subscribe<PlayerJoinEvent> { }
+
+        counting.unsubscribeAll("gone")
+
+        assertFailsWith<IllegalStateException> { late.subscribe<PlayerJoinEvent> { error("must not run") } }
+        counting.publishAsync(PlayerJoinEvent(FakePlayer())).get(5, TimeUnit.SECONDS)
+        assertEquals(listOf("gone"), made)
+    }
+
+    @Test
     fun `unsubscribeAll drops only that owner's handlers`() {
         val seen = mutableListOf<String>()
         bus.forOwner("a").subscribe<PlayerJoinEvent> { seen += "a" }

@@ -18,6 +18,9 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Owner of the server's own subscriptions; no root may take this name. */
+const val SERVER_OWNER = "server"
+
 /**
  * Typed bus: a handler gets events that are instances of its type, in subscription order. Each
  * subscription has an owner (a root's name) so errors name the culprit and a disabled root's
@@ -39,6 +42,7 @@ class EventBusImpl(
     private val executors = ConcurrentHashMap<String, Executor>()
     private val pending = ConcurrentHashMap<String, AtomicInteger>()
     private val dropping = ConcurrentHashMap.newKeySet<String>() // owners we warned about dropping for
+    private val retired = mutableSetOf<String>() // unsubscribed owners; also the lock for (un)subscribing
     // Cancelled checks are removed at once, not left queued until their delay runs out.
     private val watchdog: ScheduledThreadPoolExecutor? = if (watch.hangWarningMs > 0) {
         ScheduledThreadPoolExecutor(1, ::watchdogThread).apply { removeOnCancelPolicy = true }
@@ -49,26 +53,32 @@ class EventBusImpl(
     @Volatile
     private var closed = false
 
-    override fun <T : Event> subscribe(type: Class<T>, handler: (T) -> Unit) = subscribe(SERVER, type, handler)
+    override fun <T : Event> subscribe(type: Class<T>, handler: (T) -> Unit) = subscribe(SERVER_OWNER, type, handler)
 
     /**
      * Subscribing creates [owner]'s executor; publishing only looks it up. So once
-     * [unsubscribeAll] removed it, an event published concurrently can't bring it back.
+     * [unsubscribeAll] removed it, an event published concurrently can't bring it back, and a
+     * disabled owner subscribing late (from a leftover task) is refused.
      */
     @Suppress("UNCHECKED_CAST")
-    fun <T : Event> subscribe(owner: String, type: Class<T>, handler: (T) -> Unit) {
+    fun <T : Event> subscribe(owner: String, type: Class<T>, handler: (T) -> Unit) = synchronized(retired) {
         check(!closed) { "event bus is closed" }
+        check(owner !in retired) { "'$owner' is disabled and can't subscribe" }
         executors.computeIfAbsent(owner, executorFor)
         subscriptions += Subscription(owner, type, handler as (Any) -> Unit)
     }
 
     /**
-     * Drops [owner]'s handlers and its thread, waiting (up to [DRAIN_TIMEOUT_S] s) for events
-     * already queued to finish, so the caller can then disable the root and close its classes.
+     * Drops [owner]'s handlers and its thread for good, waiting (up to [DRAIN_TIMEOUT_S] s) for
+     * events already queued to finish, so the caller can then disable the root and close its classes.
      */
     fun unsubscribeAll(owner: String) {
-        subscriptions.removeIf { it.owner == owner }
-        val executor = executors.remove(owner) as? ExecutorService ?: return
+        val removed = synchronized(retired) {
+            retired += owner
+            subscriptions.removeIf { it.owner == owner }
+            executors.remove(owner)
+        }
+        val executor = removed as? ExecutorService ?: return
         executor.shutdown()
         if (!executor.awaitTermination(DRAIN_TIMEOUT_S, TimeUnit.SECONDS)) {
             Log.warn("Root '$owner' still handling events after ${DRAIN_TIMEOUT_S}s; disabling it anyway")
@@ -219,7 +229,6 @@ class EventBusImpl(
     }
 
     private companion object {
-        const val SERVER = "server"
         const val STACK_DEPTH = 12
         const val DRAIN_TIMEOUT_S = 5L
         const val MAX_BACKLOG = 1024 // droppable events per root; plugin messages: ≤ 32 MiB
