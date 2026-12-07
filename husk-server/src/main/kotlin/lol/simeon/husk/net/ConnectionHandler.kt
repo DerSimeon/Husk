@@ -47,7 +47,7 @@ import lol.simeon.husk.session.ConnectionState
 import lol.simeon.mycelium.Version
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.minimessage.MiniMessage
-import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
+import lol.simeon.husk.protocol.componentJson
 import java.net.InetSocketAddress
 import java.time.Duration
 import java.util.UUID
@@ -228,7 +228,7 @@ class ConnectionHandler(
         if (denied != null) {
             Log.info("Login denied: ${identity.username} (${identity.uuid})")
             loginStep = LoginStep.DONE
-            ctx.disconnectLogin(denied)
+            ctx.disconnectLogin(denied, connection.protocolVersion)
             return
         }
         this.identity = identity
@@ -339,11 +339,12 @@ class ConnectionHandler(
 
     /**
      * Server-list-ping response. Protocol -1 echoes the client's own so the ping always shows as
-     * compatible; the description is parsed as MiniMessage and embedded as a chat component.
+     * compatible; the description is parsed as MiniMessage and embedded as a chat component in
+     * the pinging client's JSON shape (pre-1.16 clients get hex colours rounded to named ones).
      */
     private fun statusJson(): String {
         val protocol = if (config.ping.protocol >= 0) config.ping.protocol else connection.protocol
-        val description = GsonComponentSerializer.gson()
+        val description = componentJson(connection.protocolVersion)
             .serialize(MiniMessage.miniMessage().deserialize(config.ping.description))
         return """{"version":{"name":"${escape(config.ping.versionName)}","protocol":$protocol},""" +
             """"players":{"max":${config.maxPlayers},"online":${server.players().size},"sample":[]},""" +

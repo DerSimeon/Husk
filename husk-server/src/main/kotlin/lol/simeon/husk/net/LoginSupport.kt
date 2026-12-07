@@ -2,9 +2,10 @@ package lol.simeon.husk.net
 
 import io.netty.channel.ChannelHandlerContext
 import lol.simeon.husk.protocol.packet.LoginDisconnectPacket
-import net.kyori.adventure.text.Component
-import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
 import lol.simeon.husk.player.Identity
+import lol.simeon.husk.protocol.componentJson
+import lol.simeon.mycelium.Version
+import net.kyori.adventure.text.Component
 import java.net.InetSocketAddress
 import java.util.UUID
 
@@ -26,10 +27,11 @@ internal fun remoteAddress(ctx: ChannelHandlerContext, identity: Identity): Inet
 }
 
 /** Kicks the player during login with a plain-text reason, then closes the connection. */
-internal fun ChannelHandlerContext.disconnectLogin(message: String) = disconnectLogin(Component.text(message))
+internal fun ChannelHandlerContext.disconnectLogin(message: String) =
+    disconnectLogin(Component.text(message), Version.MINECRAFT_1_8) // plain text: the same JSON for all
 
-/** Kicks the player during login with [reason], then closes the connection. */
-internal fun ChannelHandlerContext.disconnectLogin(reason: Component) {
-    val json = GsonComponentSerializer.gson().serialize(reason)
+/** Kicks the player during login with [reason] in [version]'s JSON shape, then closes the connection. */
+internal fun ChannelHandlerContext.disconnectLogin(reason: Component, version: Version) {
+    val json = componentJson(version).serialize(reason)
     writeAndFlush(LoginDisconnectPacket(json)).addListener { close() }
 }

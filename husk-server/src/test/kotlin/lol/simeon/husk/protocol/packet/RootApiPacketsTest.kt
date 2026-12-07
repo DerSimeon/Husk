@@ -9,13 +9,20 @@ import lol.simeon.mycelium.Version
 import net.kyori.adventure.key.Key
 import net.kyori.adventure.sound.Sound
 import net.kyori.adventure.text.Component
+import lol.simeon.husk.protocol.componentJson
+import lol.simeon.husk.protocol.writeComponentSafe
+import net.kyori.adventure.text.event.ClickEvent
+import net.kyori.adventure.text.event.HoverEvent
 import net.kyori.adventure.text.format.NamedTextColor
+import net.kyori.adventure.text.format.TextColor
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class RootApiPacketsTest {
     private val play = PacketRegistry[ConnectionState.PLAY]
@@ -43,6 +50,37 @@ class RootApiPacketsTest {
         assertFailsWith<IllegalArgumentException> {
             PluginMessagePacket.channelFor("a:b", ByteArray(PluginMessagePacket.MAX_DATA + 1), Version.MINECRAFT_1_21)
         }
+    }
+
+    @Test
+    fun `click and hover events go out in each version's shape`() {
+        val link = Component.text("site")
+            .clickEvent(ClickEvent.openUrl("https://example.net"))
+            .hoverEvent(HoverEvent.showText(Component.text("go")))
+        fun wire(version: Version): String {
+            val buf = ByteMessage(Unpooled.buffer()).apply { writeComponentSafe(link, version) }
+            return buf.buf.toString(Charsets.ISO_8859_1) // NBT keys and JSON are ASCII here
+        }
+        val legacy = listOf("\"clickEvent\"", "\"hoverEvent\"") // JSON string before 1.20.3
+        val camel = listOf("clickEvent", "hoverEvent", "value") // NBT keys up to 1.21.4
+        val snake = listOf("click_event", "hover_event") // NBT keys from 1.21.5
+        for ((version, expected, absent) in listOf(
+            Triple(Version.MINECRAFT_1_20_2, legacy, snake),
+            Triple(Version.MINECRAFT_1_20_3, camel, snake),
+            Triple(Version.MINECRAFT_1_21_4, camel, snake),
+            Triple(Version.MINECRAFT_1_21_5, snake, listOf("clickEvent", "hoverEvent")),
+        )) {
+            val bytes = wire(version)
+            for (key in expected) assertTrue(key in bytes, "$version: no $key")
+            for (key in absent) assertFalse(key in bytes, "$version: has $key")
+        }
+    }
+
+    @Test
+    fun `colours before 1_16 are rounded to named ones`() {
+        val red = Component.text("x", TextColor.color(0xFF5556))
+        assertEquals("""{"color":"red","text":"x"}""", componentJson(Version.MINECRAFT_1_12_2).serialize(red))
+        assertEquals("""{"color":"#FF5556","text":"x"}""", componentJson(Version.MINECRAFT_1_16).serialize(red))
     }
 
     @Test

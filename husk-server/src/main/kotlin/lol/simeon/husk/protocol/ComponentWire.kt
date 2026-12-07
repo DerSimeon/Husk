@@ -14,6 +14,7 @@ import net.kyori.adventure.nbt.ListBinaryTag
 import net.kyori.adventure.nbt.StringBinaryTag
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
+import net.kyori.adventure.text.serializer.json.JSONOptions
 import java.io.DataOutputStream
 import kotlin.math.floor
 
@@ -25,11 +26,13 @@ import kotlin.math.floor
  *  - unstyled children serialize as bare strings next to styled (object) children, and an NBT
  *    list can't mix types; such strings become `{"text": ...}`, which means the same thing.
  *
+ * Older versions get the JSON string, in the shape [componentJson] picks for them.
+ *
  * ponytail: drop once mycelium writes these shapes itself.
  */
 fun ByteMessage.writeComponentSafe(value: Component, version: Version) {
-    if (!version.isAtLeast(Version.MINECRAFT_1_20_3)) return writeComponent(value, version)
-    when (val tag = toTag(GsonComponentSerializer.gson().serializeToTree(value))) {
+    if (!version.isAtLeast(Version.MINECRAFT_1_20_3)) return writeString(componentJson(version).serialize(value))
+    when (val tag = toTag(componentJson(version).serializeToTree(value))) {
         is CompoundBinaryTag -> writeCompoundTag(tag, version)
         is StringBinaryTag -> {
             buf.writeByte(STRING_TAG)
@@ -38,6 +41,30 @@ fun ByteMessage.writeComponentSafe(value: Component, version: Version) {
         else -> error("component root is ${tag.type()}") // gson never emits a bare number/bool root
     }
 }
+
+/**
+ * Adventure's JSON for [version]'s client. The shape changed over time (RGB colours from 1.16,
+ * `click_event`/`hover_event` instead of `clickEvent`/`hoverEvent` from 1.21.5, ...), and a
+ * client drops what it doesn't understand, so the default (newest) shape would lose click and
+ * hover on older clients.
+ */
+fun componentJson(version: Version): GsonComponentSerializer =
+    BY_VERSION.firstOrNull { version.isAtLeast(it.first) }?.second ?: OLDEST
+
+/** First version of each JSON shape Adventure knows, newest first, with its data version. */
+private val BY_VERSION = listOf(
+    Version.MINECRAFT_1_21_6 to 4422,
+    Version.MINECRAFT_1_21_5 to 4298,
+    Version.MINECRAFT_1_21_4 to 4174,
+    Version.MINECRAFT_1_20_5 to 3819,
+    Version.MINECRAFT_1_20_3 to 3679,
+    Version.MINECRAFT_1_16 to 2526,
+).map { (version, dataVersion) -> version to serializerAt(dataVersion) }
+
+private val OLDEST = serializerAt(0)
+
+private fun serializerAt(dataVersion: Int): GsonComponentSerializer =
+    GsonComponentSerializer.builder().options(JSONOptions.byDataVersion().at(dataVersion)).build()
 
 private fun toTag(element: JsonElement): BinaryTag = when {
     element.isJsonObject -> CompoundBinaryTag.builder().apply {
