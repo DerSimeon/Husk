@@ -74,6 +74,13 @@ TARGETS=(
   "play toClient update_view_position set_chunk_cache_center"
   "play toClient map_chunk level_chunk_with_light"
   "play toServer keep_alive keep_alive"
+  "play toServer custom_payload custom_payload"
+  "play toClient chat -"
+  "play toClient title -"
+  "play toClient clear_titles clear_titles"
+  "play toClient named_sound_effect -"
+  "play toClient sound_effect sound"
+  "play toClient transfer transfer"
 )
 
 # Ascending, protocol-deduped release list: "protocol<TAB>minecraftVersion"

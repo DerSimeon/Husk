@@ -45,6 +45,19 @@ class BossBarPacket(val uuid: UUID, val action: Action) : ClientboundPacket {
         override fun encode(buf: ByteMessage, version: Version) = buf.writeComponent(title, version)
     }
 
+    class UpdateStyle(val color: Int, val division: Int) : Action {
+        override val id = 4
+        override fun encode(buf: ByteMessage, version: Version) {
+            buf.writeVarInt(color)
+            buf.writeVarInt(division)
+        }
+    }
+
+    class UpdateFlags(val flags: Int) : Action {
+        override val id = 5
+        override fun encode(buf: ByteMessage, version: Version) = buf.buf.writeByte(flags).let {}
+    }
+
     override fun encode(buf: ByteMessage, version: Version) {
         buf.writeUUID(uuid)
         buf.writeVarInt(action.id)

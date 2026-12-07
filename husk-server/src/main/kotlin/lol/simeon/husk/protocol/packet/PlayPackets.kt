@@ -140,5 +140,52 @@ object PlayPackets {
             val id = if (version.isAtLeast(Version.MINECRAFT_1_12_2)) buf.buf.readLong() else buf.readVarInt().toLong()
             ServerKeepAlivePacket(id)
         }
+        registerRootApi(reg)
     }
+
+    /** Packets behind the root Player API (chat, titles, sound, transfer, plugin messages). */
+    private fun registerRootApi(reg: StateRegistry) {
+        // Legacy packets: their mappings end at the last version that has them; senders gate by version.
+        reg.clientbound<LegacyChatPacket>(
+            "chat", // 1.8–1.18.2
+            PacketMapping.ofProtocol(47 to 0x02, 107 to 0x0f, 393 to 0x0e, 573 to 0x0f, 735 to 0x0e, 755 to 0x0f),
+        )
+        reg.clientbound<LegacyTitlePacket>(
+            "title", // 1.8–1.16.5
+            PacketMapping.ofProtocol(
+                47 to 0x45, 335 to 0x47, 338 to 0x48, 393 to 0x4b, 477 to 0x4f, 573 to 0x50, 735 to 0x4f,
+            ),
+        )
+        reg.clientbound<ClearTitlesPacket>(
+            "clear_titles",
+            PacketMapping.ofProtocol(755 to 0x10, 759 to 0x0d, 761 to 0x0c, 762 to 0x0e, 764 to 0x0f, 770 to 0x0e),
+        )
+        reg.clientbound<SoundPacket>(
+            "named_sound_effect + sound_effect", // named_sound_effect up to 760, sound_effect from 761
+            PacketMapping.ofProtocol(
+                47 to 0x29, 107 to 0x19, 393 to 0x1a, 477 to 0x19, 573 to 0x1a, 735 to 0x19, 751 to 0x18,
+                755 to 0x19, 759 to 0x16, 760 to 0x17, 761 to 0x5e, 762 to 0x62, 764 to 0x64, 765 to 0x66,
+                766 to 0x68, 768 to 0x6f, 770 to 0x6e, 773 to 0x73, 775 to 0x75, 777 to 0x77,
+            ),
+        )
+        reg.clientbound<TransferPacket>(
+            "transfer",
+            PacketMapping.ofProtocol(766 to 0x73, 768 to 0x7a, 773 to 0x7f, 775 to 0x81, 777 to 0x84),
+        )
+        reg.serverbound(
+            "custom_payload",
+            PacketMapping.ofProtocol(
+                47 to 0x17, 107 to 0x09, 335 to 0x0a, 338 to 0x09, 393 to 0x0a, 477 to 0x0b, 755 to 0x0a,
+                759 to 0x0c, 760 to 0x0d, 761 to 0x0c, 762 to 0x0d, 764 to 0x0f, 765 to 0x10, 766 to 0x12,
+                768 to 0x14, 771 to 0x15, 775 to 0x16,
+            ),
+        ) { buf, _ ->
+            val channel = buf.readString()
+            val size = buf.buf.readableBytes()
+            require(size <= MAX_SERVERBOUND_PAYLOAD) { "plugin message on $channel too large: $size bytes" }
+            ServerboundPluginMessagePacket(channel, ByteArray(size).also { buf.buf.readBytes(it) })
+        }
+    }
+
+    private const val MAX_SERVERBOUND_PAYLOAD = 32_767 // vanilla's serverbound cap
 }
