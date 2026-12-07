@@ -25,7 +25,7 @@ fun main() {
     val config = HuskConfig.load()
     Log.success("Config loaded (port ${config.port}, max ${config.maxPlayers})")
 
-    val events = EventBusImpl()
+    val events = EventBusImpl(config.events)
     val scheduler = SchedulerImpl()
     val server = HuskServerImpl(VERSION)
 

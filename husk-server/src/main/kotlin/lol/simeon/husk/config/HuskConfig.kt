@@ -18,6 +18,7 @@ data class HuskConfig(
     val ping: PingConfig,
     val forwarding: ForwardingConfig = ForwardingConfig(velocityModern = false, secret = ""),
     val readTimeout: Long = 30000L,
+    val events: EventWatchConfig = EventWatchConfig(),
 ) {
     companion object {
         private const val FILE = "husk.conf"
@@ -50,6 +51,12 @@ data class HuskConfig(
                 val secret = it.getString("secret")
                 require(mode == "none" || secret.isNotBlank()) { "forwarding.mode = velocity needs forwarding.secret" }
                 ForwardingConfig(velocityModern = mode == "velocity", secret = secret)
+            },
+            events = c.getConfig("events").let {
+                val hang = it.getLong("hang-warning")
+                val backlog = it.getInt("backlog-warning")
+                require(hang >= 0 && backlog >= 0) { "events.hang-warning and events.backlog-warning must be >= 0" }
+                EventWatchConfig(hangWarningMs = hang, backlogWarning = backlog)
             },
             ping = c.getConfig("ping").let {
                 PingConfig(

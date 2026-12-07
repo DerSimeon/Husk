@@ -2,6 +2,7 @@ package lol.simeon.husk.event
 
 import lol.simeon.husk.api.event.Event
 import lol.simeon.husk.api.event.EventBus
+import lol.simeon.husk.config.EventWatchConfig
 import lol.simeon.husk.logging.Log
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
@@ -11,7 +12,10 @@ import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Typed bus: a handler gets events that are instances of its type, in subscription order. Each
@@ -21,14 +25,20 @@ import java.util.concurrent.TimeUnit
  * [publishAsync] runs each owner's handlers on that owner's own thread, off the network threads:
  * one root's slow handler never delays another root's events, while each root still sees its
  * events in publish order. [executorFor] makes an owner's executor (tests pass a direct one).
+ *
+ * [watch] turns on hang and backlog warnings (see [EventWatchConfig]); both are off by default.
  */
 class EventBusImpl(
+    private val watch: EventWatchConfig = EventWatchConfig(),
     private val executorFor: (owner: String) -> Executor = ::newEventThread,
 ) : EventBus, AutoCloseable {
     private class Subscription(val owner: String, val type: Class<*>, val handler: (Any) -> Unit)
 
     private val subscriptions = CopyOnWriteArrayList<Subscription>()
     private val executors = ConcurrentHashMap<String, Executor>()
+    private val pending = ConcurrentHashMap<String, AtomicInteger>()
+    private val watchdog: ScheduledExecutorService? =
+        if (watch.hangWarningMs > 0) Executors.newSingleThreadScheduledExecutor(::watchdogThread) else null
 
     @Volatile
     private var closed = false
@@ -59,10 +69,38 @@ class EventBusImpl(
     @Suppress("TooGenericExceptionCaught") // isolating roots from each other is the point
     private fun run(subs: List<Subscription>, event: Event) {
         for (sub in subs) {
+            val done = watchHang(sub.owner, event)
             try {
                 sub.handler(event)
             } catch (e: Exception) {
                 Log.error("Root '${sub.owner}' failed handling ${event.javaClass.simpleName}", e)
+            } finally {
+                done?.invoke()
+            }
+        }
+    }
+
+    /**
+     * If hang warnings are on, warns (with this thread's stack) once a handler of [owner] has run
+     * for [EventWatchConfig.hangWarningMs]. Returns the callback to run when the handler returns.
+     */
+    private fun watchHang(owner: String, event: Event): (() -> Unit)? {
+        val dog = watchdog ?: return null
+        val thread = Thread.currentThread()
+        val started = System.nanoTime()
+        val name = event.javaClass.simpleName
+        val hung = AtomicBoolean()
+        val check = dog.schedule({
+            hung.set(true)
+            val stack = thread.stackTrace.take(STACK_DEPTH).joinToString("\n") { "    at $it" }
+            val limit = watch.hangWarningMs
+            Log.warn("Root '$owner' has been handling $name for over $limit ms on ${thread.name}:\n$stack")
+        }, watch.hangWarningMs, TimeUnit.MILLISECONDS)
+        return {
+            check.cancel(false)
+            if (hung.get()) {
+                val ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                Log.warn("Root '$owner' finished $name after $ms ms")
             }
         }
     }
@@ -91,22 +129,39 @@ class EventBusImpl(
     /** Runs [task] on [owner]'s executor; null if the bus or that executor is shut down. */
     private fun submit(owner: String, task: () -> Unit): CompletableFuture<Any?>? {
         if (closed) return null
+        val queued = pending.computeIfAbsent(owner) { AtomicInteger() }
+        val count = queued.incrementAndGet()
+        if (watch.backlogWarning > 0 && count == watch.backlogWarning + 1) {
+            val limit = watch.backlogWarning
+            Log.warn("Root '$owner' has over $limit events waiting; it handles them slower than they arrive")
+        }
         return try {
-            CompletableFuture.supplyAsync({ task() }, executors.computeIfAbsent(owner, executorFor))
+            CompletableFuture.supplyAsync<Any?>({
+                try {
+                    task()
+                } finally {
+                    queued.decrementAndGet()
+                }
+            }, executors.computeIfAbsent(owner, executorFor))
         } catch (_: RejectedExecutionException) {
+            queued.decrementAndGet()
             null
         }
     }
 
     override fun close() {
         closed = true
+        watchdog?.shutdownNow()
         executors.values.forEach { (it as? ExecutorService)?.shutdown() }
         executors.clear()
     }
 
     private companion object {
         const val SERVER = "server"
+        const val STACK_DEPTH = 12
         val TIMED_OUT = Any()
+
+        fun watchdogThread(task: Runnable) = Thread(task, "husk-events-watchdog").apply { isDaemon = true }
 
         // ponytail: one platform thread per root; virtual threads if roots ever number in the hundreds.
         fun newEventThread(owner: String): ExecutorService = Executors.newSingleThreadExecutor { task ->
