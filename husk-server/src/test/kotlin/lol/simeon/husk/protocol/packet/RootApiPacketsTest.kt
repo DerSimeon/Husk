@@ -77,6 +77,16 @@ class RootApiPacketsTest {
     }
 
     @Test
+    fun `item hovers before 1_16 carry the item as SNBT, not null`() {
+        val item = Component.text("sword").hoverEvent(
+            HoverEvent.showItem(Key.key("minecraft:diamond_sword"), 1),
+        )
+        val json = componentJson(Version.MINECRAFT_1_12_2).serialize(item)
+        assertTrue("minecraft:diamond_sword" in json, json)
+        assertFalse("\"value\":null" in json, json)
+    }
+
+    @Test
     fun `colours before 1_16 are rounded to named ones`() {
         val red = Component.text("x", TextColor.color(0xFF5556))
         assertEquals("""{"color":"red","text":"x"}""", componentJson(Version.MINECRAFT_1_12_2).serialize(red))

@@ -15,6 +15,7 @@ import net.kyori.adventure.nbt.StringBinaryTag
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
 import net.kyori.adventure.text.serializer.json.JSONOptions
+import net.kyori.adventure.text.serializer.json.legacyimpl.NBTLegacyHoverEventSerializer
 import java.io.DataOutputStream
 import kotlin.math.floor
 
@@ -61,10 +62,11 @@ private val BY_VERSION = listOf(
     Version.MINECRAFT_1_16 to 2526,
 ).map { (version, dataVersion) -> version to serializerAt(dataVersion) }
 
-private val OLDEST = serializerAt(0)
+// Pre-1.16 hovers carry item/entity as SNBT in a "value" field; without this they'd be null.
+private val OLDEST = serializerAt(0) { legacyHoverEventSerializer(NBTLegacyHoverEventSerializer.get()) }
 
-private fun serializerAt(dataVersion: Int): GsonComponentSerializer =
-    GsonComponentSerializer.builder().options(JSONOptions.byDataVersion().at(dataVersion)).build()
+private fun serializerAt(dataVersion: Int, extra: GsonComponentSerializer.Builder.() -> Unit = {}) =
+    GsonComponentSerializer.builder().options(JSONOptions.byDataVersion().at(dataVersion)).apply(extra).build()
 
 private fun toTag(element: JsonElement): BinaryTag = when {
     element.isJsonObject -> CompoundBinaryTag.builder().apply {
