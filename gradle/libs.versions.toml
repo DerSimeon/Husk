@@ -1,11 +1,11 @@
 [versions]
-kotlin = "2.4.20"
+kotlin = "2.5.0"
 shadow = "9.6.1"
-detekt = "2.0.0-alpha.6" # first line with Kotlin 2.4 + JDK 25 support
-netty = "4.2.18.Final"
+detekt = "2.0.0-alpha.7" # ships OneTopLevelClassPerFile
+netty = "4.2.21.Final" # stay on 4.x; 5.0 is still alpha
 mycelium = "1.0.3"
 adventure = "5.2.0"
-typesafe-config = "1.4.3"
+typesafe-config = "1.4.10"
 
 [plugins]
 kotlin = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
