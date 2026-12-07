@@ -30,7 +30,7 @@ Every version below reaches the void. "Tested in client" means someone joined wi
 
 Only offline mode is supported for now. Players get the UUID their client sends (1.19.1 and later), or the usual `OfflinePlayer:<name>` UUID on older versions.
 
-Behind a Velocity proxy that uses `player-info-forwarding-mode = "modern"`, set `forwarding.mode = "velocity"` and `forwarding.secret` to the proxy's forwarding secret (or the environment variables `HUSK_FORWARDING_MODE` and `HUSK_FORWARDING_SECRET`). Husk then completes the forwarding handshake, checks its signature, and uses the name and UUID the proxy forwards. Connections without valid forwarding data are kicked, so players can't join directly in this mode. It needs 1.13+ clients, the same as Velocity's modern forwarding.
+Behind a Velocity proxy that uses `player-info-forwarding-mode = "modern"`, set `forwarding.mode = "velocity"` and `forwarding.secret` to the proxy's forwarding secret (or the environment variables `HUSK_FORWARDING_MODE` and `HUSK_FORWARDING_SECRET`). Husk then completes the forwarding handshake, checks its signature, and uses the name, UUID, IP address and skin the proxy forwards. Connections without valid forwarding data are kicked, so players can't join directly in this mode. It needs 1.13+ clients, the same as Velocity's modern forwarding.
 
 ## Running it
 
@@ -71,6 +71,28 @@ tasks.jar {
 
 Put the jar in `roots/` and start the server. `husk-root-example` is a working minimal root.
 
+`onEnable` gets a `RootContext` with the server, a logger, the event bus and a scheduler. Here is what a root can do with them.
+
+Events (`context.events.subscribe<T> { ... }`):
+
+- `PlayerLoginEvent` fires after login (and after Velocity forwarding) but before the client gets Login Success. Call `deny(reason)` to kick the player with that reason.
+- `PlayerJoinEvent` fires once the player has spawned and can receive packets.
+- `PlayerQuitEvent` fires after the connection closed. The player is no longer listed.
+- `PluginMessageEvent` fires for every plugin message the client (or the proxy in front of it) sends in play.
+
+Handlers run on one shared event thread, never on a network thread. If a handler throws, the error is logged with the root's name and the other handlers still run. Logins wait for their handlers, so keep login handlers quick. A root's handlers are removed when it is disabled.
+
+Players (`context.server.players()`, `player(uuid)`, `player(name)`):
+
+- `uuid`, `username`, `protocolVersion`, `remoteAddress` (the real IP behind Velocity), `virtualHost` (the address the client typed), `properties` (the skin, when forwarded), `isOnline`.
+- `Player` is an Adventure `Audience`. `sendMessage`, `sendActionBar` and titles work on every version. Boss bars work from 1.9 and update live when you change the bar. `playSound` works on every version. Tab list header and footer, books, resource packs and `stopSound` do nothing yet.
+- `sendPluginMessage(channel, data)` sends a custom payload. Use legacy names such as `BungeeCord` before 1.13 and namespaced keys such as `bungeecord:main` from 1.13. An invalid channel throws `IllegalArgumentException`.
+- `transfer(host, port)` sends the client straight to another server with the Transfer packet. It needs 1.20.5 or later and returns `false` (and sends nothing) on older clients.
+- `disconnect(reason)` kicks the player.
+- `BungeeCord.connect(player, "lobby")` asks a BungeeCord or Velocity proxy to move the player to another server. On Velocity this needs `bungee-plugin-message-channel = true`.
+
+Every player method can be called from any thread, including scheduler tasks. Calls on a player who has left do nothing.
+
 ## Updating to a new Minecraft version
 
 Two tools in `tools/` do most of the work:
@@ -82,10 +104,7 @@ Both scripts explain their usage at the top of the file.
 
 ## Roadmap
 
-- Make the player API do something: chat messages, titles, action bar and boss bars through Adventure's `Audience`.
-- Chat on versions before 1.19 and titles on versions before 1.17. They use older packets that Husk doesn't send yet.
-- Boss bars from 1.9 up. 1.8 has no boss bar packet, so those players just won't see one.
-- Join and quit events for roots, and a real player list behind `HuskServer.players()`.
+- Tab list header and footer, `stopSound` and resource packs for roots.
 - Send the configured brand and enforce `max-players`.
 
 ## Special thanks
