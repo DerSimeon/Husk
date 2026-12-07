@@ -1,6 +1,9 @@
 package lol.simeon.husk.net
 
-/** Where a connection is in the login exchange; each login packet is accepted in one step only. */
+/**
+ * Where a connection is in the login and configuration exchange; each of their packets is
+ * accepted in one step only.
+ */
 internal enum class LoginStep {
     /** Waiting for Login Start. */
     START,
@@ -14,6 +17,12 @@ internal enum class LoginStep {
     /** Login Success sent; a 1.20.2+ client answers with Login Acknowledged. */
     SUCCESS_SENT,
 
-    /** Past login. */
+    /** Configuration on 1.20.5+: Select Known Packs sent; waiting for the client's packs. */
+    KNOWN_PACKS_SENT,
+
+    /** Registries and Finish Configuration sent; waiting for the client's ack. */
+    CONFIGURATION_SENT,
+
+    /** In PLAY, or refused. */
     DONE,
 }

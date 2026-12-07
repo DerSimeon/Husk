@@ -214,6 +214,31 @@ class JoinFlowTest {
         assertTrue(joined.isEmpty())
     }
 
+    @Test
+    fun `configuration packets out of order close the connection before PLAY`() {
+        val joined = mutableListOf<Player>()
+        events.subscribe<PlayerJoinEvent> { joined += it.player }
+        val knownPacks: ByteMessage.() -> Unit = {
+            writeVarInt(1); writeString("minecraft"); writeString("core"); writeString("test")
+        }
+        val orders = mapOf<String, List<Pair<Int, ByteMessage.() -> Unit>>>(
+            "finish ack before known packs" to listOf(0x03 to {}),
+            "known packs twice" to listOf(0x07 to knownPacks, 0x07 to knownPacks),
+        )
+        for ((name, packets) in orders) {
+            val connection = Connection()
+            val channel = pipeline(connection)
+            connection.protocol = 772
+            channel.handshake(772)
+            channel.send(0x00) { writeString("Tester"); writeUUID(UUID(1, 2)) }
+            channel.send(0x03) {} // login acknowledged
+            for ((id, body) in packets) if (channel.isActive) channel.send(id, body)
+            assertFalse(channel.isActive, name)
+            channel.finishAndReleaseAll()
+        }
+        assertTrue(joined.isEmpty())
+    }
+
     private fun pipeline(connection: Connection, bus: EventBusImpl = events) = EmbeddedChannel(
         VarIntFrameDecoder(), VarIntFrameEncoder(),
         PacketDecoder(connection), PacketEncoder(connection),

@@ -102,24 +102,25 @@ class ConnectionHandler(
             }
 
             is LoginAcknowledgedPacket -> if (expect(ctx, LoginStep.SUCCESS_SENT, packet)) {
-                loginStep = LoginStep.DONE
                 connection.state = ConnectionState.CONFIGURATION
                 Log.info("Login acknowledged -> CONFIGURATION")
                 if (connection.protocolVersion.isAtLeast(Version.MINECRAFT_1_20_5)) {
                     // Registry data waits for the client's answer (handled below).
+                    loginStep = LoginStep.KNOWN_PACKS_SENT
                     ctx.writeAndFlush(SelectKnownPacksPacket(corePacks(connection.protocol)))
                 } else {
                     sendConfiguration(ctx, clientHasCore = false)
                 }
             }
 
-            is KnownPacksResponsePacket -> {
+            is KnownPacksResponsePacket -> if (expect(ctx, LoginStep.KNOWN_PACKS_SENT, packet)) {
                 val hasCore = packet.packs.any { it.namespace == "minecraft" && it.id == "core" }
                 Log.debug { "Client knows minecraft:core: $hasCore" }
                 sendConfiguration(ctx, clientHasCore = hasCore)
             }
 
-            is FinishConfigurationAckPacket -> {
+            is FinishConfigurationAckPacket -> if (expect(ctx, LoginStep.CONFIGURATION_SENT, packet)) {
+                loginStep = LoginStep.DONE
                 connection.state = ConnectionState.PLAY
                 Log.info("Configuration finished -> PLAY")
                 enterPlay(ctx)
@@ -142,6 +143,7 @@ class ConnectionHandler(
      * and the client fills in its own data — needed when its registry formats differ from the capture.
      */
     private fun sendConfiguration(ctx: ChannelHandlerContext, clientHasCore: Boolean) {
+        loginStep = LoginStep.CONFIGURATION_SENT
         val prepared = registries.forProtocol(connection.protocol)
         if (prepared == null) {
             Log.warn("No registry capture for protocol ${connection.protocol}; sending empty config")
