@@ -27,6 +27,7 @@ import net.kyori.adventure.title.TitlePart
 import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * [Player] over a Netty [channel] that is in PLAY. Every send is handed to the channel's event
@@ -44,7 +45,9 @@ class PlayerImpl(
     override val username: String = identity.username
     override val properties: List<ProfileProperty> = identity.properties
     override val protocolVersion: Version get() = connection.protocolVersion
-    override val isOnline: Boolean get() = channel.isActive
+    override val isOnline: Boolean get() = channel.isActive && !quit.get()
+
+    private val quit = AtomicBoolean()
 
     private val bossBars = BossBarTracker(this)
 
@@ -52,7 +55,7 @@ class PlayerImpl(
 
     /** Writes [packets] in order and flushes once, on the event loop. */
     internal fun send(vararg packets: ClientboundPacket) {
-        if (!channel.isActive) return
+        if (!isOnline) return
         channel.eventLoop().execute {
             for (packet in packets) channel.write(packet).addListener(logFailure(packet))
             channel.flush()
@@ -144,7 +147,16 @@ class PlayerImpl(
     }
 
     /** Called once the connection closed: stop listening to boss bars. */
-    internal fun onQuit() = bossBars.clear()
+    /**
+     * Marks the player as gone: sends stop, boss bars stop listening. True only for the first
+     * call, so exactly one [lol.simeon.husk.api.event.PlayerQuitEvent] is published for it, whether
+     * its connection closed or a newer login with the same UUID replaced it.
+     */
+    internal fun markQuit(): Boolean {
+        if (!quit.compareAndSet(false, true)) return false
+        bossBars.clear()
+        return true
+    }
 
     override fun toString() = "Player($username, $uuid, $protocolVersion)"
 

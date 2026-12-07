@@ -155,6 +155,25 @@ class JoinFlowTest {
     }
 
     @Test
+    fun `a second login with the same uuid quits the first before the second joins, once`() {
+        val seen = mutableListOf<String>()
+        events.subscribe<PlayerJoinEvent> { seen += "join ${System.identityHashCode(it.player)}" }
+        events.subscribe<PlayerQuitEvent> { seen += "quit ${System.identityHashCode(it.player)}" }
+
+        val first = join(772)
+        val a = System.identityHashCode(server.player("Tester"))
+        val second = join(772) // same UUID(1, 2)
+        val b = System.identityHashCode(server.player("Tester"))
+        first.runPendingTasks() // the kick closes the first connection
+        assertFalse(first.isActive)
+
+        assertEquals(listOf("join $a", "quit $a", "join $b"), seen)
+        assertTrue(second.isActive)
+        first.finishAndReleaseAll()
+        second.finishAndReleaseAll()
+    }
+
+    @Test
     fun `a plugin message flood is capped while roots are behind`() {
         val parked = mutableListOf<Runnable>() // a root that never gets to run
         val stalled = EventBusImpl { Executor { parked += it } }

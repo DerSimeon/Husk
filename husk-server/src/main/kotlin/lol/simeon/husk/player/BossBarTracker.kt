@@ -5,37 +5,45 @@ import lol.simeon.mycelium.Version
 import net.kyori.adventure.bossbar.BossBar
 import net.kyori.adventure.text.Component
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The boss bars one player sees (1.9+; 1.8 has no boss bar packet, so it does nothing there).
  * Each shown bar gets a wire UUID, and a listener pushes later changes to the client.
  */
 internal class BossBarTracker(private val player: PlayerImpl) : BossBar.Listener {
-    private val shown = ConcurrentHashMap<BossBar, UUID>()
+    // Guarded by `this`: show, hide, clear and the listener's updates take the lock, so a bar's
+    // packets are queued Add → updates → Remove even when the bar changes on another thread.
+    private val shown = HashMap<BossBar, UUID>()
+    private var closed = false
 
     private val supported get() = player.protocolVersion.isAtLeast(Version.MINECRAFT_1_9)
 
+    @Synchronized
     fun show(bar: BossBar) {
-        if (!supported || !player.isOnline) return
+        if (!supported || closed || bar in shown) return
         val id = UUID.randomUUID()
-        if (shown.putIfAbsent(bar, id) != null) return
-        bar.addListener(this)
+        shown[bar] = id
+        bar.addListener(this) // changes from here on wait for the lock, so they follow the Add
         val add = BossBarPacket.Add(bar.name(), bar.progress(), bar.color().ordinal, bar.overlay().ordinal, flags(bar))
         player.send(BossBarPacket(id, add))
     }
 
+    @Synchronized
     fun hide(bar: BossBar) {
-        val id = shown.remove(bar) ?: return
         bar.removeListener(this)
+        val id = shown.remove(bar) ?: return
         player.send(BossBarPacket(id, BossBarPacket.Remove))
     }
 
+    /** The player left: stop listening, and ignore any later [show] so no listener leaks. */
+    @Synchronized
     fun clear() {
+        closed = true
         shown.keys.forEach { it.removeListener(this) }
         shown.clear()
     }
 
+    @Synchronized
     private fun update(bar: BossBar, action: BossBarPacket.Action) {
         shown[bar]?.let { player.send(BossBarPacket(it, action)) }
     }

@@ -304,7 +304,13 @@ class ConnectionHandler(
             ctx.channel(), connection, identity, remoteAddress(ctx, identity), virtualHost, spawnY,
         )
         player = joined
-        server.register(joined)?.disconnect(Component.text("You logged in from another location"))
+        // A newer login with the same UUID replaces the old player: roots get its quit before this
+        // join (per-root event order follows publish order), and its own close won't repeat it.
+        val replaced = server.register(joined) as? PlayerImpl
+        if (replaced != null) {
+            if (replaced.markQuit()) events.publishAsync(PlayerQuitEvent(replaced))
+            replaced.disconnect(Component.text("You logged in from another location"))
+        }
         events.publishAsync(PlayerJoinEvent(joined))
     }
 
@@ -321,9 +327,8 @@ class ConnectionHandler(
         keepAlive = null
         val quit = player ?: return
         player = null
-        quit.onQuit()
         server.unregister(quit)
-        events.publishAsync(PlayerQuitEvent(quit))
+        if (quit.markQuit()) events.publishAsync(PlayerQuitEvent(quit))
     }
 
     /**
