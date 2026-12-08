@@ -11,7 +11,7 @@ import lol.simeon.husk.scheduler.SchedulerImpl
 import java.nio.file.Path
 import kotlin.system.exitProcess
 
-private const val VERSION = "1.0.0" // keep in step with build.gradle.kts
+private const val VERSION = "1.0.1" // keep in step with build.gradle.kts
 private const val MC_RANGE = "1.8 – 26.3"
 
 fun main() {

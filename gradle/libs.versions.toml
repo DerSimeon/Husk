@@ -6,11 +6,13 @@ netty = "4.2.21.Final" # stay on 4.x; 5.0 is still alpha
 mycelium = "1.0.3"
 adventure = "5.2.0"
 typesafe-config = "1.4.10"
+mavenPublish = "0.30.0"
 
 [plugins]
 kotlin = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
 detekt = { id = "dev.detekt", version.ref = "detekt" }
+mavenPublish = { id = "com.vanniktech.maven.publish", version.ref = "mavenPublish" }
 
 [libraries]
 netty-all = { module = "io.netty:netty-all", version.ref = "netty" }
