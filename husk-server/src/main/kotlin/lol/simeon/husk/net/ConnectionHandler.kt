@@ -2,6 +2,7 @@ package lol.simeon.husk.net
 
 import io.netty.channel.ChannelHandlerContext
 import io.netty.channel.SimpleChannelInboundHandler
+import io.netty.handler.timeout.ReadTimeoutException
 import lol.simeon.husk.HuskServerImpl
 import lol.simeon.husk.api.event.PlayerJoinEvent
 import lol.simeon.husk.api.event.PlayerLoginEvent
@@ -354,7 +355,13 @@ class ConnectionHandler(
 
 
     override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
-        Log.error("Connection error from ${ctx.channel().remoteAddress()}: ${cause.message}")
+        if (cause is ReadTimeoutException) {
+            // Idle sockets (TCP port probes, half-open clients) end here routinely; not an error.
+            Log.debug { "Read timeout from ${ctx.channel().remoteAddress()}" }
+        } else {
+            val reason = cause.message ?: cause.javaClass.name
+            Log.error("Connection error from ${ctx.channel().remoteAddress()}: $reason")
+        }
         ctx.close()
     }
 
