@@ -359,7 +359,8 @@ class ConnectionHandler(
             // Idle sockets (TCP port probes, half-open clients) end here routinely; not an error.
             Log.debug { "Read timeout from ${ctx.channel().remoteAddress()}" }
         } else {
-            Log.error("Connection error from ${ctx.channel().remoteAddress()}: ${cause.message ?: cause.javaClass.name}")
+            val reason = cause.message ?: cause.javaClass.name
+            Log.error("Connection error from ${ctx.channel().remoteAddress()}: $reason")
         }
         ctx.close()
     }
